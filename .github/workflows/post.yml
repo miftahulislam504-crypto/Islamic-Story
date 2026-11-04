@@ -1,0 +1,49 @@
+name: Daily post
+
+on:
+  schedule:
+    - cron: "0 3,9,15,21 * * *"   # বাংলাদেশ সময় সকাল ৯টা, বিকাল ৩টা, রাত ৯টা, রাত ৩টা
+  workflow_dispatch:
+    inputs:
+      dry_run:
+        description: "শুধু টেস্ট (ফেসবুকে কিছু পোস্ট হবে না)"
+        type: boolean
+        default: true
+
+jobs:
+  post:
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+          cache: pip
+
+      - name: বাংলা ফন্ট ও লাইব্রেরি
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y fonts-noto-core libfribidi0 libraqm0
+
+      - run: pip install -r requirements.txt
+
+      - name: গল্প বানাও ও পোস্ট করো
+        env:
+          FB_PAGE_ID: ${{ secrets.FB_PAGE_ID }}
+          FB_PAGE_TOKEN: ${{ secrets.FB_PAGE_TOKEN }}
+          GROQ_API_KEY: ${{ secrets.GROQ_API_KEY }}
+          POST_DELAY_MINUTES: ${{ vars.POST_DELAY_MINUTES }}
+          GROQ_MODEL: ${{ vars.GROQ_MODEL }}
+          PAGE_NAME: ${{ vars.PAGE_NAME }}
+        run: python bot.py post ${{ inputs.dry_run && '--dry-run' || '' }}
+
+      - name: প্রিভিউ সংরক্ষণ (ইমেজ, ক্যাপশন, সোর্স)
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: post-preview
+          path: out/
+          if-no-files-found: ignore
+          retention-days: 7
