@@ -130,28 +130,55 @@ def fb(method, path, params=None, files=None):
     return j
 
 
-def groq(messages, temperature=0.6, max_tokens=2000):
-    r = http(
-        "POST", GROQ_URL, retries=5,
-        headers={"Authorization": f"Bearer {need('GROQ_API_KEY')}"},
-        json={
-            "model": cfg("GROQ_MODEL", "llama-3.3-70b-versatile"),
-            "messages": messages,
-            "temperature": temperature,
-            "max_tokens": max_tokens,
-            "response_format": {"type": "json_object"},
-        },
-    )
-    if r.status_code != 200:
-        try:
-            msg = r.json()["error"]["message"]
-        except Exception:
-            msg = f"HTTP {r.status_code}"
-        raise RuntimeError(f"Groq error: {msg}")
+DEFAULT_MODELS = "openai/gpt-oss-120b,openai/gpt-oss-20b"
+
+
+def extract_json(text):
+    t = re.sub(r"^```(?:json)?|```$", "", (text or "").strip(), flags=re.M).strip()
     try:
-        return json.loads(r.json()["choices"][0]["message"]["content"])
-    except (KeyError, IndexError, ValueError):
-        raise RuntimeError("Groq থেকে JSON উত্তর পড়া যায়নি")
+        return json.loads(t)
+    except ValueError:
+        i, j = t.find("{"), t.rfind("}")
+        if i != -1 and j > i:
+            return json.loads(t[i:j + 1])
+        raise
+
+
+def groq(messages, temperature=0.6, max_tokens=2000):
+    """Groq চ্যাট কল। GROQ_MODEL এ কমা দিয়ে একাধিক মডেল দিলে না-পাওয়া গেলে পরেরটা চেষ্টা করে।"""
+    models = [m.strip() for m in cfg("GROQ_MODEL", DEFAULT_MODELS).split(",") if m.strip()]
+    last = "অজানা সমস্যা"
+    for model in models:
+        body = {"model": model, "messages": messages, "temperature": temperature,
+                "max_tokens": max_tokens, "response_format": {"type": "json_object"}}
+        if model.startswith("openai/gpt-oss"):
+            body["reasoning_effort"] = "low"      # রিজনিং কম, যাতে টোকেন বাঁচে
+            body["max_tokens"] = max_tokens + 3000  # রিজনিং টোকেনের জন্য বাড়তি জায়গা
+        msg = ""
+        for _ in range(2):
+            r = http("POST", GROQ_URL, retries=5,
+                     headers={"Authorization": f"Bearer {need('GROQ_API_KEY')}"}, json=body)
+            if r.status_code == 200:
+                break
+            try:
+                msg = r.json()["error"]["message"]
+            except Exception:
+                msg = f"HTTP {r.status_code}"
+            if r.status_code == 400 and "response_format" in body and "json" in msg.lower():
+                body.pop("response_format")  # এই মডেল JSON মোড না নিলে সাধারণ মোডে
+                continue
+            break
+        if r.status_code == 200:
+            try:
+                return extract_json(r.json()["choices"][0]["message"]["content"])
+            except (KeyError, IndexError, ValueError, TypeError):
+                raise RuntimeError("Groq থেকে JSON উত্তর পড়া যায়নি")
+        last = msg
+        if r.status_code in (400, 403, 404) and ("does not exist" in msg or "access" in msg.lower()):
+            print(f"   ⚠ মডেল {model} পাওয়া যায়নি, পরেরটা দেখছি")
+            continue
+        break
+    raise RuntimeError(f"Groq error: {last}")
 
 
 # ----------------------------------------------------------------------------
