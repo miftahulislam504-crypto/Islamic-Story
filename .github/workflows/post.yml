@@ -5,6 +5,13 @@ on:
     - cron: "0 3,9,15,21 * * *"   # বাংলাদেশ সময় সকাল ৯টা, বিকাল ৩টা, রাত ৯টা, রাত ৩টা
   workflow_dispatch:
     inputs:
+      action:
+        description: "কী চালাবে? (post = গল্প বানিয়ে পোস্ট, selftest = সব সংযোগ পরীক্ষা)"
+        type: choice
+        options:
+          - post
+          - selftest
+        default: post
       dry_run:
         description: "শুধু টেস্ট (ফেসবুকে কিছু পোস্ট হবে না)"
         type: boolean
@@ -37,7 +44,7 @@ jobs:
           POST_DELAY_MINUTES: ${{ vars.POST_DELAY_MINUTES }}
           GROQ_MODEL: ${{ vars.GROQ_MODEL }}
           PAGE_NAME: ${{ vars.PAGE_NAME }}
-        run: python bot.py post ${{ inputs.dry_run && '--dry-run' || '' }}
+        run: python bot.py ${{ inputs.action || 'post' }} ${{ inputs.dry_run && '--dry-run' || '' }}
 
       - name: প্রিভিউ সংরক্ষণ (ইমেজ, ক্যাপশন, সোর্স)
         if: always()
