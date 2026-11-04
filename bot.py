@@ -323,6 +323,7 @@ HOW TO WRITE
 - Voice: a warm storyteller (গল্পকারের ভাষা), flowing and easy to read; not a dry summary and not a word-for-word translation.
 - Start with 1-2 sentences that introduce the situation or theme, using only what the source says.
 - Retell the events or teaching in order, in your OWN words, with natural transitions. Do NOT copy sentences from the source. You may quote the exact words of the Prophet ﷺ or of the Quran only when they appear in the source, and only as short quotes.
+- Cover EVERY part of the source in order: each verse or sentence of the source becomes one or two sentences of narration, so nothing is skipped. This is what gives the story its length; never add invented details to make it longer.
 - Do NOT explain, interpret or draw rulings inside the story body: keep it a faithful retelling. General reflections belong only in the lesson.
 - If the source has no event, tell it as an explanatory narrative (for example "রাসূলুল্লাহ ﷺ শিক্ষা দিয়েছেন ...") without inventing any scene.
 
@@ -385,7 +386,7 @@ def copy_ratio(story, source):
 
 def validate(res, src_text=""):
     title, story, lesson = res["title"], res["story"], res["lesson"]
-    min_story = max(900, min(1500, int(len(src_text) * 0.9))) if src_text else 1100
+    min_story = max(600, min(1000, int(len(src_text) * 0.5))) if src_text else 800
     if not (3 <= len(title) <= 80 and min_story <= len(story) <= 4500 and 40 <= len(lesson) <= 800):
         return f"দৈর্ঘ্য ঠিক নেই (গল্প {len(story)} অক্ষর, দরকার কমপক্ষে {min_story})"
     full = f"{title} {story} {lesson}"
