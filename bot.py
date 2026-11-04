@@ -65,7 +65,7 @@ NARRATIVE_HINTS = (
 REFER_TEXT = ("জাযাকাল্লাহু খাইরান। এ ধরনের বিষয়ে সঠিক সমাধানের জন্য "
               "একজন নির্ভরযোগ্য আলেম বা মুফতির কাছ থেকে জেনে নেওয়া উত্তম।")
 
-CAPTION_NOTE_DEFAULT = ("ℹ️ লেখাটি এআই-এর সহায়তায় উপরের সূত্র অবলম্বনে সংক্ষেপে লেখা। "
+CAPTION_NOTE_DEFAULT = ("লেখাটি এআই-এর সহায়তায় উপরের সূত্র অবলম্বনে লেখা। "
                         "বিস্তারিত জানতে মূল গ্রন্থ দেখে নেওয়ার অনুরোধ রইল।")
 
 BN_DIGITS = str.maketrans("0123456789", "০১২৩৪৫৬৭৮৯")
@@ -144,7 +144,7 @@ def extract_json(text):
         raise
 
 
-def groq(messages, temperature=0.6, max_tokens=2000):
+def groq(messages, temperature=0.6, max_tokens=2000, effort="low"):
     """Groq চ্যাট কল। GROQ_MODEL এ কমা দিয়ে একাধিক মডেল দিলে না-পাওয়া গেলে পরেরটা চেষ্টা করে।"""
     models = [m.strip() for m in cfg("GROQ_MODEL", DEFAULT_MODELS).split(",") if m.strip()]
     last = "অজানা সমস্যা"
@@ -152,8 +152,8 @@ def groq(messages, temperature=0.6, max_tokens=2000):
         body = {"model": model, "messages": messages, "temperature": temperature,
                 "max_tokens": max_tokens, "response_format": {"type": "json_object"}}
         if model.startswith("openai/gpt-oss"):
-            body["reasoning_effort"] = "low"      # রিজনিং কম, যাতে টোকেন বাঁচে
-            body["max_tokens"] = max_tokens + 3000  # রিজনিং টোকেনের জন্য বাড়তি জায়গা
+            body["reasoning_effort"] = effort
+            body["max_tokens"] = max_tokens + (3000 if effort == "low" else 5000)  # রিজনিং টোকেনের জায়গা
         msg = ""
         for _ in range(2):
             r = http("POST", GROQ_URL, retries=5,
@@ -301,30 +301,37 @@ def pick_source():
 # গল্প লেখা + যাচাই
 # ----------------------------------------------------------------------------
 
-STORY_SYSTEM = """You write short Islamic stories in simple, natural, respectful Bengali (বাংলা) for a Facebook page.
+STORY_SYSTEM = """You are a skilled Bengali storyteller writing for a respectful Islamic Facebook page. Turn the SOURCE into an engaging, well-told story (গল্প) in simple Bengali.
 
-STRICT RULES:
-1. Use ONLY the source text provided. Do not add any other verse, hadith, narrator, name, number, place, quote, dialogue or event that is not in the source.
-2. Never invent words for the Prophet ﷺ, companions, prophets or angels beyond what the source says. Retell the source events in your own words.
-3. If the source is not suitable for a story (only a ruling, a list of rules, a technical matter, or no event at all), return "suitable": false.
-4. Do not give fatwa or rulings.
-5. Use honorifics: রাসূলুল্লাহ ﷺ; সাহাবীর নামের পর (রাদিয়াল্লাহু আনহু); নবীর নামের পর (আলাইহিস সালাম).
-6. Write numbers in words, never with digits.
-7. Do NOT embellish: no feelings, thoughts, appearance, weather, time of day, setting, motives or extra details unless the source states them. Plain faithful retelling is better than a dramatic one.
-8. Do NOT add morals, virtues or "lessons" that the source does not itself teach.
-9. Language: clear Bengali only, 120-220 words, short paragraphs separated by blank lines, warm and respectful tone.
+HOW TO WRITE
+- Length: 250-380 words, in 4-6 short paragraphs separated by blank lines.
+- Voice: a warm storyteller (গল্পকারের ভাষা), flowing and easy to read; not a dry summary and not a word-for-word translation.
+- Start with 1-2 sentences that introduce the situation or theme, using only what the source says.
+- Retell the events or teaching in order, in your OWN words, with natural transitions. Do NOT copy sentences from the source. You may quote the exact words of the Prophet ﷺ or of the Quran only when they appear in the source, and only as short quotes.
+- Where it helps, explain the meaning of the source in simple words.
+- If the source has no event, tell it as an explanatory narrative (for example "রাসূলুল্লাহ ﷺ শিক্ষা দিয়েছেন ...") without inventing any scene.
+
+ACCURACY RULES (STRICT)
+1. Facts come ONLY from the source. Never invent names, numbers, places, time of day, weather, feelings, thoughts, appearance, motives, dialogue or events. Never put words in the mouth of the Prophet ﷺ, companions, prophets or angels beyond the source.
+2. Mention no other verse, hadith, narrator, scholar or book than the given reference.
+3. Give no fatwa or ruling.
+4. Honorifics: রাসূলুল্লাহ ﷺ; after a companion's name (রাদিয়াল্লাহু আনহু); after a prophet's name (আলাইহিস সালাম).
+5. Write numbers in words, never digits. Bengali only. Never use emojis.
+6. Return "suitable": false only if the source is purely a technical ruling or a rule list with no teaching or story at all.
+
+lesson (শিক্ষা): 2-4 sentences of practical moral lessons that follow directly from the source and are widely agreed Islamic values (for example patience, honesty, gratitude, kindness). No new rulings, no new facts, no other verses or hadith.
 
 Return ONLY a JSON object:
 {"suitable": true or false, "title": "...", "story": "...", "lesson": "..."}
-title: 3-8 Bengali words, no quotation marks, no emoji.
-lesson: 1-2 sentences, only what the source itself teaches."""
+title: 3-8 Bengali words describing the story, no quotation marks, no emoji."""
 
 VERIFY_SYSTEM = """You are a strict fact-checker for Islamic content.
-Task: list every factual claim made in the STORY and LESSON (events, people, names, places, objects, actions, quoted words, causes, outcomes, descriptions, rulings) and check each one against the SOURCE.
-Return ONLY JSON: {"claims": [{"claim": "...", "supported": true or false}], "faithful": true or false}
+List every factual claim made in the STORY (events, people, names, places, objects, numbers, actions, quoted words, causes, outcomes, descriptions, rulings) and check each one against the SOURCE.
+Return ONLY JSON: {"claims": [{"claim": "...", "supported": true or false}], "lesson_ok": true or false, "faithful": true or false}
 Write each claim briefly in English.
-supported=true only if the SOURCE clearly states or directly implies the claim. Scene-setting, emotions, appearance, time, weather, motives or dialogue that are not in the SOURCE are supported=false. Retelling in different words is fine.
-faithful=true only if every claim is supported."""
+supported=true if the SOURCE states or directly implies the claim. Storytelling transitions, simple rewording and explaining the SOURCE's own meaning are fine and are not claims. Invented scene-setting, feelings, appearance, time, weather, motives, dialogue or extra background are supported=false.
+lesson_ok=true if the LESSON only draws general moral lessons from the SOURCE, without new rulings, new facts, or other verses or hadith.
+faithful=true only if every claim is supported and lesson_ok is true."""
 
 DIGIT_RE = re.compile(r"[0-9০-৯]")
 
@@ -336,12 +343,33 @@ def bengali_ratio(s):
     return sum("\u0980" <= c <= "\u09ff" for c in letters) / len(letters)
 
 
-def validate(res):
-    title = str(res.get("title", "")).strip()
-    story = str(res.get("story", "")).strip()
-    lesson = str(res.get("lesson", "")).strip()
-    if not (3 <= len(title) <= 80 and len(story) >= 350 and lesson):
-        return "দৈর্ঘ্য ঠিক নেই"
+EMOJI_RE = re.compile("[\U0001F000-\U0001FAFF\u2190-\u21FF\u2300-\u23FF\u2460-\u24FF"
+                      "\u25A0-\u27BF\u2900-\u29FF\u2B00-\u2BFF\uFE0F\u20E3]")
+
+
+def clean(text):
+    """ইমোজি বাদ দিয়ে লাইনের শেষের ফাঁকা অংশ ছেঁটে দেয়।"""
+    t = EMOJI_RE.sub("", str(text or ""))
+    t = re.sub(r"[ \t]{2,}", " ", t)
+    return re.sub(r"[ \t]+\n", "\n", t).strip()
+
+
+def _grams(text, n=5):
+    toks = [t.strip("।,.;:!?\"'()[]‘’“”-–—") for t in text.split()]
+    toks = [t for t in toks if t]
+    return {tuple(toks[i:i + n]) for i in range(len(toks) - n + 1)}
+
+
+def copy_ratio(story, source):
+    """গল্পের কত অংশ সোর্স থেকে হুবহু ৫-শব্দের টুকরো আকারে এসেছে (০–১)।"""
+    g = _grams(story)
+    return len(g & _grams(source)) / len(g) if g else 0.0
+
+
+def validate(res, src_text=""):
+    title, story, lesson = res["title"], res["story"], res["lesson"]
+    if not (3 <= len(title) <= 80 and 1100 <= len(story) <= 4500 and 40 <= len(lesson) <= 800):
+        return f"দৈর্ঘ্য ঠিক নেই (গল্প {len(story)} অক্ষর)"
     full = f"{title} {story} {lesson}"
     if DIGIT_RE.search(full):
         return "সংখ্যা (ডিজিট) আছে"
@@ -349,6 +377,8 @@ def validate(res):
         return "বাংলা অনুপাত কম"
     if "http" in full.lower():
         return "লিংক আছে"
+    if src_text and copy_ratio(story, src_text) > 0.30:
+        return "সোর্স থেকে প্রায় হুবহু কপি, গল্প হয়নি"
     return ""
 
 
@@ -356,10 +386,11 @@ def write_story(src):
     user = (f"Source type: {src['kind']}\nReference: {src['ref']}\n"
             f"Source text (Bengali translation):\n{src['text']}")
     res = groq([{"role": "system", "content": STORY_SYSTEM},
-                {"role": "user", "content": user}], temperature=0.6)
+                {"role": "user", "content": user}],
+               temperature=0.6, max_tokens=2500, effort="medium")
     if not res.get("suitable"):
         return None
-    return res
+    return {k: clean(res.get(k)) for k in ("title", "story", "lesson")}
 
 
 def verify_story(src, res):
@@ -368,8 +399,8 @@ def verify_story(src, res):
                 {"role": "user", "content": user}], temperature=0.0, max_tokens=1500)
     claims = out.get("claims") or []
     bad = [c.get("claim") for c in claims if isinstance(c, dict) and not c.get("supported")]
-    if not claims or bad or not out.get("faithful"):
-        print("   যাচাই ব্যর্থ:", bad or "কোনো ক্লেইম তালিকা নেই")
+    if not claims or bad or out.get("lesson_ok") is False or not out.get("faithful"):
+        print("   যাচাই ব্যর্থ:", bad or "ক্লেইম তালিকা নেই / শিক্ষা অংশে সমস্যা")
         return False
     return True
 
@@ -404,7 +435,7 @@ def make_story(max_tries=6):
             if not res:
                 print("   → গল্পের জন্য অনুপযুক্ত, আরেকটা দেখছি")
                 continue
-            problem = validate(res)
+            problem = validate(res, src['text'])
             if problem:
                 print("   → বাতিল:", problem)
                 continue
@@ -426,10 +457,10 @@ def build_caption(res, src):
     if note == "-":
         note = ""
     parts = [
-        f"📖 {res['title'].strip()}",
+        res["title"].strip(),
         res["story"].strip(),
-        f"💡 শিক্ষা: {res['lesson'].strip()}",
-        f"📚 সূত্র: {src['ref']}",
+        f"শিক্ষা: {res['lesson'].strip()}",
+        f"সূত্র: {src['ref']}",
     ]
     if note:
         parts.append(note)
@@ -488,11 +519,63 @@ def star(draw, cx, cy, r, fill):
         draw.polygon(pts, outline=fill)
 
 
-def wrap(draw, text, font, max_w):
+LATIN_PATTERNS = [
+    "/usr/share/fonts/**/NotoSans-Bold.ttf",
+    "/usr/share/fonts/**/NotoSans[[]*.ttf",
+    "/usr/share/fonts/**/NotoSans-Regular.ttf",
+    "/usr/share/fonts/**/DejaVuSans-Bold.ttf",
+    "/usr/share/fonts/**/LiberationSans-Bold.ttf",
+]
+BN_RUN = re.compile(r"[\u0980-\u09ff\u200c\u200d]+")
+
+
+def find_latin_font():
+    forced = cfg("LATIN_FONT_PATH")
+    if forced and os.path.exists(forced):
+        return forced
+    for pat in LATIN_PATTERNS:
+        found = sorted(glob(pat, recursive=True))
+        if found:
+            return found[0]
+    return None
+
+
+class Mixed:
+    """বাংলা অংশ বাংলা ফন্টে, ইংরেজি ও চিহ্ন ইংরেজি ফন্টে এঁকে এক লাইনে বসায়।"""
+
+    def __init__(self, bn_path, latin_path, size):
+        self.bn = load_font(bn_path, size)
+        self.lat = load_font(latin_path, int(size * 0.9)) if latin_path else self.bn
+        asc, desc = self.bn.getmetrics()
+        self.shift = (asc - desc) / 2
+
+    def runs(self, text):
+        out, pos = [], 0
+        for m in BN_RUN.finditer(text):
+            if m.start() > pos:
+                out.append((text[pos:m.start()], self.lat))
+            out.append((m.group(), self.bn))
+            pos = m.end()
+        if pos < len(text):
+            out.append((text[pos:], self.lat))
+        return out
+
+    def length(self, draw, text):
+        return sum(draw.textlength(t, font=f) for t, f in self.runs(text))
+
+    def draw(self, draw, cx, cy, text, fill):
+        x = cx - self.length(draw, text) / 2
+        base = cy + self.shift
+        for t, f in self.runs(text):
+            draw.text((x, base), t, font=f, fill=fill, anchor="ls")
+            x += draw.textlength(t, font=f)
+
+
+def wrap(draw, text, mf, max_w):
     lines, cur = [], ""
     for w in text.split():
         t = f"{cur} {w}".strip()
-        if draw.textlength(t, font=font) <= max_w:
+        if mf.length(draw, t) <= max_w:
             cur = t
         else:
             if cur:
@@ -535,30 +618,35 @@ def render_image(title, page_name=""):
     star(d, W // 2, 170, 26, acc + (255,))
     star(d, W // 2, 170, 14, acc + (255,))
 
-    path = find_font()
+    path, latin = find_font(), find_latin_font()
+    if not latin:
+        print("⚠ ইংরেজি ফন্ট পাওয়া যায়নি — ইংরেজি অক্ষর বক্স হয়ে যেতে পারে")
     max_w = W - 2 * 150
-    font, lines, lh = None, [], 0
+    mf, lines, lh = None, [], 0
     for size in range(124, 50, -6):
-        f = load_font(path, size)
+        f = Mixed(path, latin, size)
         ls = wrap(d, title, f, max_w)
-        if len(ls) <= 5 and all(d.textlength(x, font=f) <= max_w for x in ls):
-            font, lines, lh = f, ls, int(size * 1.5)
+        if len(ls) <= 5 and all(f.length(d, x) <= max_w for x in ls):
+            mf, lines, lh = f, ls, int(size * 1.5)
             break
-    if font is None:
-        font = load_font(path, 52)
-        lines, lh = wrap(d, title, font, max_w), 78
+    if mf is None:
+        mf = Mixed(path, latin, 52)
+        lines, lh = wrap(d, title, mf, max_w), 78
 
     block = lh * len(lines)
     y0 = (H - block) // 2 - 30
     for i, line in enumerate(lines):
-        d.text((W // 2, y0 + i * lh + lh // 2), line, font=font, fill=(255, 255, 255), anchor="mm")
+        mf.draw(d, W // 2, y0 + i * lh + lh // 2, line, (255, 255, 255))
 
     uy = y0 + block + 30
     d.line([(W // 2 - 90, uy), (W // 2 + 90, uy)], fill=acc, width=5)
 
     if page_name:
-        small = load_font(path, 44)
-        d.text((W // 2, H - 150), page_name, font=small, fill=acc, anchor="mm")
+        for size in range(44, 27, -2):
+            small = Mixed(path, latin, size)
+            if small.length(d, page_name) <= W - 200:
+                break
+        small.draw(d, W // 2, H - 150, page_name, acc)
 
     buf = io.BytesIO()
     img.convert("RGB").save(buf, "PNG", optimize=True)
@@ -636,7 +724,7 @@ Categories:
 - "page_question": asks about the page or the post itself (source, reference, who writes it). reply: short and polite (max 25 words), pointing to the "সূত্র" line at the bottom of the post. Make no religious claims.
 - "ignore": spam, ads, links, abuse, arguments, hate, politics, or anything else. reply: "".
 
-Never quote or invent Quran/hadith text. Never give religious rulings."""
+Never quote or invent Quran/hadith text. Never give religious rulings. Never use emojis."""
 
 
 def classify_comment(message):
@@ -644,7 +732,7 @@ def classify_comment(message):
                 {"role": "user", "content": f"<comment>{message[:500]}</comment>"}],
                temperature=0.3, max_tokens=300)
     cat = str(out.get("category", "ignore"))
-    reply = str(out.get("reply", "")).strip()
+    reply = clean(out.get("reply", ""))
     if cat == "religious_question":
         return cat, REFER_TEXT
     if cat in ("praise", "page_question"):
