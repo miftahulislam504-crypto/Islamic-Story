@@ -110,8 +110,8 @@ def fb(method, path, params=None, files=None):
     params = dict(params or {})
     params["access_token"] = need("FB_PAGE_TOKEN")
     url = f"{GRAPH}/{path}"
-    if method == "GET":
-        r = http("GET", url, params=params)
+    if method in ("GET", "DELETE"):
+        r = http(method, url, params=params)
     else:
         r = http("POST", url, data=params, files=files)
     try:
@@ -126,7 +126,11 @@ def fb(method, path, params=None, files=None):
             hint = " → টোকেন অবৈধ/মেয়াদোত্তীর্ণ, নতুন Page Token বানিয়ে Secret বদলাও"
         elif code in (10, 200, 283):
             hint = " → পারমিশন সমস্যা, অ্যাপের Use case পারমিশন দেখো"
-        raise RuntimeError(f"Facebook error {code}: {e.get('message')}{hint}")
+        extra = "; ".join(f"{k}={e[k]}" for k in
+                          ("type", "error_subcode", "error_user_title", "error_user_msg", "fbtrace_id")
+                          if e.get(k))
+        raise RuntimeError(f"Facebook error {code} (HTTP {r.status_code}): {e.get('message')}"
+                           f"{' [' + extra + ']' if extra else ''}{hint}")
     return j
 
 
@@ -312,7 +316,8 @@ HOW TO WRITE
 - If the source has no event, tell it as an explanatory narrative (for example "রাসূলুল্লাহ ﷺ শিক্ষা দিয়েছেন ...") without inventing any scene.
 
 ACCURACY RULES (STRICT)
-1. Facts come ONLY from the source. Never invent names, numbers, places, time of day, weather, feelings, thoughts, appearance, motives, dialogue or events. Never put words in the mouth of the Prophet ﷺ, companions, prophets or angels beyond the source.
+1. Facts come ONLY from the source. Never invent names, numbers, places, time of day, weather, feelings, thoughts, appearance, motives, dialogue or events. Never put words in the mouth of the Prophet ﷺ, companions, prophets or angels beyond the source. Every sentence of the story must be traceable to a sentence of the source.
+   Specifically do NOT add: endearments or forms of address (like "dear father"), emotion words or adverbs (like "sadly", "joyfully", "in grief"), or scene-setting about sky, clouds, wind, light or surroundings, unless the source itself says so.
 2. Mention no other verse, hadith, narrator, scholar or book than the given reference.
 3. Give no fatwa or ruling.
 4. Honorifics: রাসূলুল্লাহ ﷺ; after a companion's name (রাদিয়াল্লাহু আনহু); after a prophet's name (আলাইহিস সালাম).
@@ -329,6 +334,7 @@ VERIFY_SYSTEM = """You are a strict fact-checker for Islamic content.
 List every factual claim made in the STORY (events, people, names, places, objects, numbers, actions, quoted words, causes, outcomes, descriptions, rulings) and check each one against the SOURCE.
 Return ONLY JSON: {"claims": [{"claim": "...", "supported": true or false}], "lesson_ok": true or false, "faithful": true or false}
 Write each claim briefly in English.
+Pay special attention to additions such as endearments or forms of address, emotion words or adverbs, scene-setting about sky, weather or surroundings, motives, and quotations that are not in the SOURCE: each one is a claim with supported=false.
 supported=true if the SOURCE states or directly implies the claim. Storytelling transitions, simple rewording and explaining the SOURCE's own meaning are fine and are not claims. Invented scene-setting, feelings, appearance, time, weather, motives, dialogue or extra background are supported=false.
 lesson_ok=true if the LESSON only draws general moral lessons from the SOURCE, without new rulings, new facts, or other verses or hadith.
 faithful=true only if every claim is supported and lesson_ok is true."""
@@ -396,7 +402,7 @@ def write_story(src):
 def verify_story(src, res):
     user = f"SOURCE:\n{src['text']}\n\nSTORY:\n{res['story']}\n\nLESSON:\n{res['lesson']}"
     out = groq([{"role": "system", "content": VERIFY_SYSTEM},
-                {"role": "user", "content": user}], temperature=0.0, max_tokens=1500)
+                {"role": "user", "content": user}], temperature=0.0, max_tokens=1500, effort="medium")
     claims = out.get("claims") or []
     bad = [c.get("claim") for c in claims if isinstance(c, dict) and not c.get("supported")]
     if not claims or bad or out.get("lesson_ok") is False or not out.get("faithful"):
@@ -669,24 +675,41 @@ def page_name():
         return ""
 
 
-def publish(img_bytes, caption):
+def publish(img_bytes, caption, ref=""):
     page = need("FB_PAGE_ID")
-    files = {"source": ("post.png", img_bytes, "image/png")}
+
+    def files():
+        return {"source": ("post.png", img_bytes, "image/png")}
+
     delay = int(cfg("POST_DELAY_MINUTES", "0"))
-    if delay <= 0:
-        j = fb("POST", f"{page}/photos", {"message": caption, "published": "true"}, files=files)
+    if delay > 0:  # শিডিউল: ছবি আপলোড (অস্থায়ী) + ফিড পোস্ট
+        when = int(time.time()) + max(delay, 15) * 60
+        up = fb("POST", f"{page}/photos", {"published": "false", "temporary": "true"}, files=files())
+        j = fb("POST", f"{page}/feed", {
+            "message": caption,
+            "attached_media[0]": json.dumps({"media_fbid": up["id"]}),
+            "published": "false",
+            "scheduled_publish_time": str(when),
+            "unpublished_content_type": "SCHEDULED",
+        })
+        local = datetime.fromtimestamp(when, timezone(timedelta(hours=6)))
+        return f"শিডিউল হয়েছে: {local:%Y-%m-%d %H:%M} (বাংলাদেশ সময়), id: {j.get('id')}"
+
+    try:  # পদ্ধতি ১: সরাসরি ছবি-পোস্ট
+        j = fb("POST", f"{page}/photos", {"message": caption, "published": "true"}, files=files())
         return f"এখনই পোস্ট হয়েছে (id: {j.get('post_id') or j.get('id')})"
-    when = int(time.time()) + max(delay, 15) * 60
-    up = fb("POST", f"{page}/photos", {"published": "false", "temporary": "true"}, files=files)
+    except RuntimeError as e:
+        print("⚠ সরাসরি পোস্ট ব্যর্থ:", e)
+    time.sleep(5)
+    if ref and ref in recent_refs():
+        return "ফেসবুক এরর দিলেও পোস্টটি আসলে হয়ে গেছে"
+    print("   বিকল্প পদ্ধতিতে (আপলোড + ফিড) চেষ্টা করছি...")
+    up = fb("POST", f"{page}/photos", {"published": "false"}, files=files())
     j = fb("POST", f"{page}/feed", {
         "message": caption,
         "attached_media[0]": json.dumps({"media_fbid": up["id"]}),
-        "published": "false",
-        "scheduled_publish_time": str(when),
-        "unpublished_content_type": "SCHEDULED",
     })
-    local = datetime.fromtimestamp(when, timezone(timedelta(hours=6)))
-    return f"শিডিউল হয়েছে: {local:%Y-%m-%d %H:%M} (বাংলাদেশ সময়), id: {j.get('id')}"
+    return f"বিকল্প পদ্ধতিতে পোস্ট হয়েছে (id: {j.get('id')})"
 
 
 def run_post(dry):
@@ -707,7 +730,7 @@ def run_post(dry):
     if dry:
         print("🧪 DRY RUN: ফেসবুকে কিছু পোস্ট হয়নি। out/ ফোল্ডারে ইমেজ ও ক্যাপশন আছে।")
         return
-    print("✅", publish(img, caption))
+    print("✅", publish(img, caption, src["ref"]))
 
 
 # ----------------------------------------------------------------------------
@@ -801,14 +824,47 @@ def run_replies(dry):
 # ----------------------------------------------------------------------------
 
 
+def run_selftest():
+    """প্রতিটা ধাপ আলাদা করে পরীক্ষা করে। কিছু পাবলিশ হয় না; টেস্ট-ডেটা মুছে ফেলা হয়।"""
+    page = need("FB_PAGE_ID")
+
+    def step(name, fn):
+        try:
+            r = fn()
+            print(f"[OK]   {name}: {r}")
+            return r
+        except Exception as e:  # noqa: BLE001
+            print(f"[FAIL] {name}: {e}")
+            return None
+
+    step("Groq মডেল", lambda: groq([{"role": "user", "content": 'Return JSON {"ok": true}'}], max_tokens=50))
+    step("পেজের তথ্য পড়া", lambda: fb("GET", page, {"fields": "name,id"}))
+    step("পোস্ট ও কমেন্ট পড়া", lambda: len(fb("GET", f"{page}/published_posts", {"fields": "id", "limit": "3"}).get("data", [])))
+    pid = step("টেক্সট পোস্ট তৈরি (অপ্রকাশিত)",
+               lambda: fb("POST", f"{page}/feed", {"message": "test", "published": "false"}).get("id"))
+    if pid:
+        step("টেস্ট পোস্ট মুছা", lambda: fb("DELETE", pid))
+    img = step("ছবি বানানো (ফন্ট)", lambda: len(render_image("টেস্ট Test", "Holy Word")))
+    if img:
+        data = render_image("টেস্ট", "")
+        up = step("ছবি আপলোড (অপ্রকাশিত)", lambda: fb(
+            "POST", f"{page}/photos", {"published": "false"},
+            files={"source": ("t.png", data, "image/png")}).get("id"))
+        if up:
+            step("টেস্ট ছবি মুছা", lambda: fb("DELETE", up))
+
+
 def main():
     ap = argparse.ArgumentParser()
-    ap.add_argument("command", choices=["post", "replies"])
+    ap.add_argument("command", choices=["post", "replies", "selftest"])
     ap.add_argument("--dry-run", action="store_true")
     a = ap.parse_args()
     dry = a.dry_run or cfg("DRY_RUN") == "1"
     try:
-        (run_post if a.command == "post" else run_replies)(dry)
+        if a.command == "selftest":
+            run_selftest()
+        else:
+            (run_post if a.command == "post" else run_replies)(dry)
     except RuntimeError as e:
         sys.exit(f"❌ {e}")
 
