@@ -62,6 +62,15 @@ NARRATIVE_HINTS = (
     "এক বেদুইন", "এক সাহাবী", "একবার",
 )
 
+# সাধারণ দর্শকের পেজে গল্প আকারে না দেওয়াই ভালো এমন বিষয় (ইচ্ছামতো বদলাতে পারো)
+EXCLUDE_WORDS = (
+    "স্বপ্নদোষ", "বীর্য", "সহবাস", "মযী", "মজী", "হায়েয", "হায়েজ", "ঋতুস্রাব", "ঋতুবতী",
+    "নিফাস", "ইস্তিহাযা", "জানাবাত", "জুনুব", "অপবিত্র", "লজ্জাস্থান", "যৌন", "স্ত্রীর সাথে মিলিত",
+    "তালাক", "লি'আন", "লিআন", "ব্যভিচার", "যিনা", "রজম", "খতনা", "মীরাস", "উত্তরাধিকার",
+)
+# কুরআনের যেসব আয়াত-সীমা গল্প আকারে দেওয়া হবে না (সূরা নম্বর: [(শুরু, শেষ)])
+BLOCKED_RANGES = {12: [(21, 35)]}
+
 REFER_TEXT = ("জাযাকাল্লাহু খাইরান। এ ধরনের বিষয়ে সঠিক সমাধানের জন্য "
               "একজন নির্ভরযোগ্য আলেম বা মুফতির কাছ থেকে জেনে নেওয়া উত্তম।")
 
@@ -232,12 +241,12 @@ def pick_hadith():
             continue
         items = data.get("hadiths", []) if isinstance(data, dict) else data
         good = [h for h in items
-                if isinstance(h.get("text"), str) and 300 <= len(h["text"]) <= 1800
-                and grade_ok(h)]
+                if isinstance(h.get("text"), str) and 600 <= len(h["text"]) <= 1800
+                and grade_ok(h) and not any(w in h["text"] for w in EXCLUDE_WORDS)]
         if not good:
             continue
         hinted = [h for h in good if any(k in h["text"] for k in NARRATIVE_HINTS)]
-        h = random.choice(hinted if hinted and random.random() < 0.8 else good)
+        h = random.choice(hinted if hinted and random.random() < 0.95 else good)
         number = h.get("hadithnumber")
         return {
             "kind": "hadith",
@@ -255,12 +264,14 @@ def pick_quran():
     if len(verses) < 5:
         raise RuntimeError("সূরার আয়াত লোড হয়নি")
     for _ in range(20):
-        length = random.randint(5, 9)
+        length = random.randint(6, 12)
         start = random.randint(0, max(0, len(verses) - length))
         chunk = verses[start:start + length]
+        first, last = chunk[0][0], chunk[-1][0]
+        if any(first <= b and last >= a for a, b in BLOCKED_RANGES.get(surah, [])):
+            continue
         text = " ".join(f"({bn(n)}) {t}" for n, t in chunk)
-        if 300 <= len(text) <= 1600:
-            first, last = chunk[0][0], chunk[-1][0]
+        if 500 <= len(text) <= 1700:
             return {
                 "kind": "quran",
                 "ref": f"সূরা {STORY_SURAHS[surah]} ({bn(surah)}): আয়াত {bn(first)}–{bn(last)}",
@@ -308,11 +319,11 @@ def pick_source():
 STORY_SYSTEM = """You are a skilled Bengali storyteller writing for a respectful Islamic Facebook page. Turn the SOURCE into an engaging, well-told story (গল্প) in simple Bengali.
 
 HOW TO WRITE
-- Length: 250-380 words, in 4-6 short paragraphs separated by blank lines.
+- Length: 200-380 words as far as the source honestly supports (never pad with invented details), in 4-6 short paragraphs separated by blank lines.
 - Voice: a warm storyteller (গল্পকারের ভাষা), flowing and easy to read; not a dry summary and not a word-for-word translation.
 - Start with 1-2 sentences that introduce the situation or theme, using only what the source says.
 - Retell the events or teaching in order, in your OWN words, with natural transitions. Do NOT copy sentences from the source. You may quote the exact words of the Prophet ﷺ or of the Quran only when they appear in the source, and only as short quotes.
-- Where it helps, explain the meaning of the source in simple words.
+- Do NOT explain, interpret or draw rulings inside the story body: keep it a faithful retelling. General reflections belong only in the lesson.
 - If the source has no event, tell it as an explanatory narrative (for example "রাসূলুল্লাহ ﷺ শিক্ষা দিয়েছেন ...") without inventing any scene.
 
 ACCURACY RULES (STRICT)
@@ -374,8 +385,9 @@ def copy_ratio(story, source):
 
 def validate(res, src_text=""):
     title, story, lesson = res["title"], res["story"], res["lesson"]
-    if not (3 <= len(title) <= 80 and 1100 <= len(story) <= 4500 and 40 <= len(lesson) <= 800):
-        return f"দৈর্ঘ্য ঠিক নেই (গল্প {len(story)} অক্ষর)"
+    min_story = max(900, min(1500, int(len(src_text) * 0.9))) if src_text else 1100
+    if not (3 <= len(title) <= 80 and min_story <= len(story) <= 4500 and 40 <= len(lesson) <= 800):
+        return f"দৈর্ঘ্য ঠিক নেই (গল্প {len(story)} অক্ষর, দরকার কমপক্ষে {min_story})"
     full = f"{title} {story} {lesson}"
     if DIGIT_RE.search(full):
         return "সংখ্যা (ডিজিট) আছে"
@@ -427,16 +439,42 @@ def recent_refs():
     return refs
 
 
+SCREEN_SYSTEM = """You screen source texts (Bengali translations of Quran verses or hadith) for a general-audience Islamic story page.
+Return ONLY JSON: {"ok": true or false, "reason": "max 12 words in English"}
+ok=true only if the text (a) contains a clear event, scene or narrative, or a clear moral teaching that can be retold as a short story without adding anything, and (b) is suitable for a general family audience.
+ok=false if it is mainly a legal or ritual ruling (purification, prayer procedure, zakat, inheritance, marriage, divorce, trade rules), a list of rules, concerns intimate or sexual matters, bodily discharge, blood, criminal punishments, graphic killing, or is fragmentary and lacks context."""
+
+
+def screen_source(src):
+    out = groq([{"role": "system", "content": SCREEN_SYSTEM},
+                {"role": "user", "content": f"{src['ref']}\n\n{src['text']}"}],
+               temperature=0.0, max_tokens=150)
+    if not out.get("ok"):
+        print(f"   → স্ক্রিনে বাদ: {out.get('reason', '')}")
+        return False
+    return True
+
+
+def pick_screened(seen, limit=10):
+    for _ in range(limit):
+        src = pick_source()
+        for _ in range(10):
+            if src["ref"] not in seen:
+                break
+            src = pick_source()
+        print(f"   সোর্স দেখছি: {src['ref']}")
+        if screen_source(src):
+            return src
+    raise RuntimeError("স্ক্রিনিং পাস করা সোর্স মেলেনি")
+
+
 def make_story(max_tries=6):
     seen = recent_refs()
     for attempt in range(1, max_tries + 1):
         try:
-            src = pick_source()
-            for _ in range(10):
-                if src["ref"] not in seen:
-                    break
-                src = pick_source()
-            print(f"[{attempt}] সোর্স: {src['ref']}")
+            print(f"[{attempt}] চেষ্টা")
+            src = pick_screened(seen)
+            print(f"   নির্বাচিত: {src['ref']}")
             res = write_story(src)
             if not res:
                 print("   → গল্পের জন্য অনুপযুক্ত, আরেকটা দেখছি")
