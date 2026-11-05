@@ -9,8 +9,8 @@
 """
 import argparse
 import io
+import itertools
 import json
-import math
 import os
 import random
 import re
@@ -20,7 +20,7 @@ from datetime import datetime, timedelta, timezone
 from glob import glob
 
 import requests
-from PIL import Image, ImageDraw, ImageFont, features
+from PIL import Image, ImageChops, ImageDraw, ImageFilter, ImageFont, features
 
 sys.stdout.reconfigure(encoding="utf-8")
 
@@ -514,55 +514,26 @@ def build_caption(res, src):
 
 
 # ----------------------------------------------------------------------------
-# ইমেজ (Pillow + Noto Sans Bengali)
+# ইমেজ (Pillow) — কাগজের ওপর টাইপোগ্রাফি-স্টাইল কোট ইমেজ
 # ----------------------------------------------------------------------------
+# দুই রকম স্টাইল (IMAGE_STYLE=stack / brush / auto; ডিফল্ট auto = র‍্যান্ডম):
+#   stack — অফ-হোয়াইট বা ক্রিম টেক্সচার্ড কাগজ, কালো লেখা, লাইনভেদে ছোট-বড় সাইজ
+#   brush — ক্রিম কাগজ, মোটা ড্রাই-ব্রাশ হেডিং
+# নিচের ডানদিকে ছোট ওয়াটারমার্ক: @পেজের নাম (+ ঐচ্ছিক PAGE_HANDLE)।
+# ফন্ট fonts/ ফোল্ডারে দেওয়া আছে (OFL লাইসেন্স); না পেলে সিস্টেমের Noto Bengali ব্যবহার হয়।
 
 W, H = 1080, 1350
-THEMES = [
-    {"top": (8, 84, 62), "bottom": (3, 40, 32), "accent": (226, 190, 96)},   # সবুজ
-    {"top": (16, 42, 94), "bottom": (6, 18, 52), "accent": (232, 200, 120)},  # নীল
-    {"top": (110, 26, 44), "bottom": (52, 10, 24), "accent": (240, 204, 128)},  # মেরুন
-    {"top": (10, 90, 96), "bottom": (4, 44, 52), "accent": (236, 208, 140)},  # টিল
+
+PAPER_THEMES = [
+    {"base": (244, 241, 245), "ink": (6, 6, 6), "grain": 1.0},     # অফ-হোয়াইট দানাদার কাগজ
+    {"base": (255, 239, 214), "ink": (34, 24, 17), "grain": 0.45},  # ক্রিম কাগজ
 ]
+BRUSH_INK = (59, 42, 37)
 
-
-def find_font():
-    forced = cfg("FONT_PATH")
-    if forced and os.path.exists(forced):
-        return forced
-    patterns = [
-        "fonts/*.ttf", "fonts/*.otf",
-        "/usr/share/fonts/**/NotoSansBengali*.ttf",
-        "/usr/share/fonts/**/NotoSerifBengali*.ttf",
-        "/usr/share/fonts/**/*Bengali*.ttf",
-        "/usr/share/fonts/**/*Bangla*.ttf",
-    ]
-    for pat in patterns:
-        found = sorted(glob(pat, recursive=True))
-        if found:
-            bold = [f for f in found if "bold" in os.path.basename(f).lower()
-                    and "semi" not in os.path.basename(f).lower()
-                    and "extra" not in os.path.basename(f).lower()]
-            return (bold or found)[0]
-    sys.exit("❌ বাংলা ফন্ট পাওয়া যায়নি (workflow তে fonts-noto-core ইনস্টল হয়েছে কি?)")
-
-
-def load_font(path, size):
-    engine = ImageFont.Layout.RAQM if features.check("raqm") else ImageFont.Layout.BASIC
-    font = ImageFont.truetype(path, size, layout_engine=engine)
-    try:  # ভ্যারিয়েবল ফন্ট হলে Bold নেওয়ার চেষ্টা
-        font.set_variation_by_name("Bold")
-    except Exception:
-        pass
-    return font
-
-
-def star(draw, cx, cy, r, fill):
-    for rot in (0, math.pi / 4):
-        pts = [(cx + r * math.cos(rot + math.pi / 4 + k * math.pi / 2),
-                cy + r * math.sin(rot + math.pi / 4 + k * math.pi / 2)) for k in range(4)]
-        draw.polygon(pts, outline=fill)
-
+_HERE = os.path.dirname(os.path.abspath(__file__))
+FONT_DIRS = [os.path.join(_HERE, "fonts"), "fonts"]
+BUNDLED = {"text": "TiroBangla-Regular.ttf", "brush": "AnekBangla-VF.ttf", "mark": "HindSiliguri-Bold.ttf"}
+BUNDLED_VAR = {"text": (None, None), "brush": (700, 88), "mark": (None, None)}  # (weight, width)
 
 LATIN_PATTERNS = [
     "/usr/share/fonts/**/NotoSans-Bold.ttf",
@@ -571,7 +542,47 @@ LATIN_PATTERNS = [
     "/usr/share/fonts/**/DejaVuSans-Bold.ttf",
     "/usr/share/fonts/**/LiberationSans-Bold.ttf",
 ]
-BN_RUN = re.compile(r"[\u0980-\u09ff\u200c\u200d]+")
+BN_RUN = re.compile(r"[ঀ-৿‌‍]+")
+
+
+def _prefer(found, prefs):
+    for p in prefs:
+        for f in found:
+            if p.lower() in os.path.basename(f).lower():
+                return f
+    return found[0]
+
+
+def system_bengali(serif, prefs):
+    kind = "NotoSerifBengali" if serif else "NotoSansBengali"
+    found = sorted(glob(f"/usr/share/fonts/**/{kind}*.ttf", recursive=True))
+    if not found:
+        found = sorted(glob("/usr/share/fonts/**/*Bengali*.ttf", recursive=True)
+                       + glob("/usr/share/fonts/**/*Bangla*.ttf", recursive=True))
+    return _prefer(found, prefs) if found else None
+
+
+def font_spec(role):
+    """role: text (সাধারণ লেখা) | brush (মোটা হেডিং) | mark (ওয়াটারমার্ক)।
+    প্রথমে fonts/ ফোল্ডারের ফন্ট; না থাকলে সিস্টেমের Noto Bengali।"""
+    forced = cfg("FONT_PATH")
+    if role == "text" and forced and os.path.exists(forced):
+        return {"path": forced, "wght": 500, "wdth": None, "own_latin": False}
+    for d in FONT_DIRS:
+        p = os.path.join(d, BUNDLED[role])
+        if os.path.exists(p):
+            wght, wdth = BUNDLED_VAR[role]
+            return {"path": p, "wght": wght, "wdth": wdth, "own_latin": True}
+    if role == "text":
+        p = (system_bengali(True, ("-Medium.ttf", "-Regular.ttf"))
+             or system_bengali(False, ("-Medium.ttf", "-Regular.ttf")))
+        wght = 500
+    else:
+        p = system_bengali(False, ("-Bold.ttf", "ExtraBold", "Bold"))
+        wght = 800 if role == "brush" else 700
+    if not p:
+        sys.exit("❌ বাংলা ফন্ট পাওয়া যায়নি (fonts/ ফোল্ডার আছে কি? অথবা workflow তে fonts-noto-core ইনস্টল হয়েছে কি?)")
+    return {"path": p, "wght": wght, "wdth": None, "own_latin": False}
 
 
 def find_latin_font():
@@ -585,14 +596,41 @@ def find_latin_font():
     return None
 
 
+def load_font(path, size, wght=None, wdth=None):
+    engine = ImageFont.Layout.RAQM if features.check("raqm") else ImageFont.Layout.BASIC
+    font = ImageFont.truetype(path, size, layout_engine=engine)
+    if wght is None and wdth is None:
+        return font
+    try:  # ভ্যারিয়েবল ফন্ট হলে ওজন/প্রস্থ বসানো; স্ট্যাটিক ফন্টে এরর হলে যেমন আছে তেমন
+        vals = []
+        for a in font.get_variation_axes():
+            nm = a["name"]
+            nm = (nm.decode("utf-8", "ignore") if isinstance(nm, bytes) else str(nm)).lower()
+            want = wght if "weight" in nm else wdth if "width" in nm else None
+            if want is None:
+                want = a.get("default", a["minimum"])
+            vals.append(min(max(want, a["minimum"]), a["maximum"]))
+        font.set_variation_by_axes(vals)
+    except Exception:  # noqa: BLE001
+        pass
+    return font
+
+
 class Mixed:
     """বাংলা অংশ বাংলা ফন্টে, ইংরেজি ও চিহ্ন ইংরেজি ফন্টে এঁকে এক লাইনে বসায়।"""
 
-    def __init__(self, bn_path, latin_path, size):
-        self.bn = load_font(bn_path, size)
-        self.lat = load_font(latin_path, int(size * 0.9)) if latin_path else self.bn
-        asc, desc = self.bn.getmetrics()
-        self.shift = (asc - desc) / 2
+    def __init__(self, spec, size, latin_path=None, min_space=0.0):
+        self.size = size
+        self.bn = load_font(spec["path"], size, spec["wght"], spec["wdth"])
+        self.space = max(self.bn.getlength(" "), size * min_space)  # শব্দের মাঝের ফাঁক
+        if spec["own_latin"] or not latin_path:
+            self.lat = self.bn  # বান্ডল করা ফন্টে ইংরেজি অক্ষরও আছে
+        else:
+            self.lat = load_font(latin_path, int(size * 0.9), 700)
+        # লাইনের কালির উচ্চতা (মাত্রা থেকে ঊর্ধ্বে/নিচে) — লাইন-ব্যবধান ঠিক করতে
+        top = (self.bn.getbbox("দোয়াগুলো", anchor="ls")[1] + self.bn.getbbox("কি", anchor="ls")[1]) / 2
+        self.asc = -top
+        self.desc = max(self.bn.getbbox("কু", anchor="ls")[3], 0)
 
     def runs(self, text):
         out, pos = [], 0
@@ -605,96 +643,207 @@ class Mixed:
             out.append((text[pos:], self.lat))
         return out
 
+    def _word(self, draw, word):
+        return sum(draw.textlength(t, font=f) for t, f in self.runs(word))
+
     def length(self, draw, text):
-        return sum(draw.textlength(t, font=f) for t, f in self.runs(text))
+        words = text.split(" ")
+        return sum(self._word(draw, w) for w in words) + self.space * (len(words) - 1)
 
-    def draw(self, draw, cx, cy, text, fill):
-        x = cx - self.length(draw, text) / 2
-        base = cy + self.shift
-        for t, f in self.runs(text):
-            draw.text((x, base), t, font=f, fill=fill, anchor="ls")
-            x += draw.textlength(t, font=f)
+    def draw_at(self, draw, x, baseline, text, fill):
+        for w in text.split(" "):
+            for t, f in self.runs(w):
+                draw.text((x, baseline), t, font=f, fill=fill, anchor="ls")
+                x += draw.textlength(t, font=f)
+            x += self.space
 
 
-def wrap(draw, text, mf, max_w):
-    lines, cur = [], ""
-    for w in text.split():
-        t = f"{cur} {w}".strip()
-        if mf.length(draw, t) <= max_w:
-            cur = t
+def paper(base, grain):
+    """কাগজের মতো দানা: মিহি দানা + মাঝারি ছোপ + বড় মেঘলা আভা (শুধু Pillow দিয়ে)।"""
+    def noise(dx, dy, sigma):  # dx, dy = কত গুণ বড় করা হবে (লম্বাটে দানার জন্য আলাদা)
+        n = Image.effect_noise((W // dx + 2, H // dy + 2), sigma)
+        return n.resize((W, H), Image.BICUBIC) if (dx, dy) != (1, 1) else n
+
+    def scaled(img, amp):
+        a = amp * grain
+        return img.point(lambda v: int(round(128 + (v - 128) * a)))
+
+    # কোল্ড-প্রেস কাগজের তির্যক খাঁজ: লম্বাটে নয়েজকে এমবস করে আলো-ছায়ার ঢেউ
+    relief = ImageFilter.Kernel((3, 3), [-1, -1, 0, -1, 0, 1, 0, 1, 1], scale=1, offset=128)
+    ridges = noise(4, 2, 90).filter(ImageFilter.GaussianBlur(0.9)).filter(relief)
+    tex = scaled(ridges, 0.045)
+    tex = ImageChops.add(tex, scaled(noise(1, 1, 45).filter(ImageFilter.GaussianBlur(0.6)), 0.10), 1.0, -128)
+    tex = ImageChops.add(tex, scaled(noise(3, 3, 55), 0.03), 1.0, -128)   # মাঝারি ছোপ (খুব হালকা)
+    tex = ImageChops.add(tex, scaled(noise(36, 36, 60), 0.03), 1.0, -128)  # বড় আভা (খুব হালকা)
+    off = Image.merge("RGB", (tex, tex, tex))
+    return ImageChops.add(Image.new("RGB", (W, H), base), off, 1.0, -128)
+
+
+def brush_edges(mask):
+    """মোটা লেখার ধার ড্রাই-ব্রাশের মতো ছেঁড়া: ধারে ছোট ফাঁক + স্ট্রোকের মাথায় ব্রিস্টলের টান।"""
+    w, h = mask.size
+    near = ImageChops.subtract(mask.filter(ImageFilter.MaxFilter(5)), mask.filter(ImageFilter.MinFilter(5)))
+    streak = Image.effect_noise((w // 40 + 2, h // 3 + 2), 80).resize((w, h), Image.BILINEAR)
+    grain = Image.effect_noise((w, h), 60).filter(ImageFilter.GaussianBlur(0.8))
+    s = ImageChops.add(streak, grain, scale=1.6)
+    holes = ImageChops.multiply(near, s.point(lambda v: 255 if v < 100 else 0))
+    core = ImageChops.subtract(mask, holes)
+    smear = mask.filter(ImageFilter.BoxBlur((14, 0)))
+    thr = s.point(lambda v: min(255, max(60, int(v * 1.1))))
+    tail = ImageChops.subtract(smear, thr).point(lambda v: 255 if v > 0 else 0)
+    tail = ImageChops.multiply(tail, mask.filter(ImageFilter.MaxFilter(21)))
+    res = ImageChops.lighter(core, tail).filter(ImageFilter.GaussianBlur(0.7))
+    return res.point(lambda v: 0 if v < 70 else (255 if v > 150 else int((v - 70) * 255 / 80)))
+
+
+def split_balanced(words, k):
+    """শব্দগুলোকে k লাইনে ভাগ (অক্ষর-সংখ্যা মোটামুটি কাছাকাছি); প্রায়-সেরা ভাগগুলোর একটা র‍্যান্ডম।"""
+    n = len(words)
+    k = max(1, min(k, n))
+    if k == 1:
+        return [" ".join(words)]
+    cands = []
+    for cuts in itertools.combinations(range(1, n), k - 1):
+        idx = (0, *cuts, n)
+        lines = [" ".join(words[idx[i]:idx[i + 1]]) for i in range(k)]
+        lens = [len(x) for x in lines]
+        mean = sum(lens) / k
+        cands.append((sum((x - mean) ** 2 for x in lens), lines))
+    cands.sort(key=lambda c: c[0])
+    pool = [c for c in cands if c[0] <= cands[0][0] * 1.6 + 4]  # সেরার কাছাকাছি ভাগগুলো থেকেই বাছাই
+    return random.choice(pool)[1]
+
+
+def compose(md, spec, lines, tiers, max_w, max_h, s_cap, gap_ratio, cy, latin, min_space=0.0):
+    """লাইনগুলো মাঝ বরাবর সাজিয়ে মাস্কে আঁকে। tiers = প্রতি লাইনের আপেক্ষিক সাইজ (১.০ = সবচেয়ে বড়)।
+    সবচেয়ে বড় লাইনের ফন্ট সাইজ (px) ফেরত দেয়।"""
+    k = len(lines)
+    probe = Mixed(spec, 100, latin, min_space)
+    wu = [probe.length(md, ln) / 100 for ln in lines]
+    asc_r, desc_r = probe.asc / 100, probe.desc / 100
+    S = min([s_cap] + [max_w / (tiers[i] * wu[i]) for i in range(k)])
+
+    def total(sz):
+        h = asc_r * sz[0] + desc_r * sz[-1]
+        for i in range(k - 1):
+            h += desc_r * sz[i] + gap_ratio * (sz[i] + sz[i + 1]) / 2 + asc_r * sz[i + 1]
+        return h
+
+    t = total([S * x for x in tiers])
+    if t > max_h:
+        S *= max_h / t
+
+    fonts = []
+    for i in range(k):
+        size = max(24, int(S * tiers[i]))
+        f = Mixed(spec, size, latin, min_space)
+        while f.length(md, lines[i]) > max_w and size > 24:  # মাপ ঠিকঠাক না মিললে ছোট করে নেওয়া
+            size -= 2
+            f = Mixed(spec, size, latin, min_space)
+        fonts.append(f)
+
+    height = fonts[0].asc + fonts[-1].desc
+    for i in range(k - 1):
+        height += fonts[i].desc + gap_ratio * (fonts[i].size + fonts[i + 1].size) / 2 + fonts[i + 1].asc
+    base = cy - height / 2 + fonts[0].asc
+    for i, f in enumerate(fonts):
+        f.draw_at(md, W / 2 - f.length(md, lines[i]) / 2, base, lines[i], 255)
+        if i < k - 1:
+            nxt = fonts[i + 1]
+            base += f.desc + gap_ratio * (f.size + nxt.size) / 2 + nxt.asc
+    return max(f.size for f in fonts)
+
+
+def paint_ink(canvas, mask, ink, grain):
+    """কালি বসানো; কাগজের দানা যেন লেখার ভেতরেও সামান্য ফুটে ওঠে।"""
+    ink_img = Image.new("RGB", canvas.size, ink)
+    n = Image.effect_noise(canvas.size, 30).filter(ImageFilter.GaussianBlur(0.6))
+    n = n.point(lambda v: int(round(128 + (v - 128) * 0.14 * max(grain, 0.5))))
+    ink_img = ImageChops.add(ink_img, Image.merge("RGB", (n, n, n)), 1.0, -128)
+    canvas.paste(ink_img, (0, 0), mask)
+
+
+def watermark(canvas, name, ink):
+    """নিচের ডানদিকে ছোট ওয়াটারমার্ক: নাম মোটা অক্ষরে, তার নিচে ঐচ্ছিক ছোট হ্যান্ডেল।"""
+    name = (name or "").strip()
+    if not name:
+        return
+    d = ImageDraw.Draw(canvas)
+    spec = font_spec("mark")
+    label = name if name.startswith("@") else "@" + name
+    size = 38
+    f = Mixed(spec, size)
+    while f.length(d, label) > W * 0.6 and size > 20:
+        size -= 2
+        f = Mixed(spec, size)
+    right, base = int(W * 0.86), int(H * 0.80)
+    f.draw_at(d, right - f.length(d, label), base, label, ink)
+
+    handle = cfg("PAGE_HANDLE").lstrip("@").strip()
+    if handle:
+        small = Mixed(spec, 22)
+        y = base + 34
+        if BN_RUN.search(handle):  # বাংলা হলে অক্ষর ফাঁক না করে (যুক্তাক্ষর ভাঙবে)
+            small.draw_at(d, right - small.length(d, handle), y, handle, ink)
         else:
-            if cur:
-                lines.append(cur)
-            cur = w
-    if cur:
-        lines.append(cur)
-    return lines
+            gap = 4
+            widths = [d.textlength(ch, font=small.lat) for ch in handle]
+            x = right - (sum(widths) + gap * (len(handle) - 1))
+            for ch, w in zip(handle, widths):
+                d.text((x, y), ch, font=small.lat, fill=ink, anchor="ls")
+                x += w + gap
+
+
+def pick_style():
+    forced = cfg("IMAGE_STYLE", "auto").lower()
+    if forced in ("stack", "brush"):
+        return forced
+    return random.choices(["stack", "brush"], weights=[0.75, 0.25])[0]
 
 
 def render_image(title, page_name=""):
     if not features.check("raqm"):
         print("⚠ raqm নেই — বাংলা যুক্তাক্ষর ভাঙা দেখাতে পারে (libraqm0, libfribidi0 ইনস্টল করো)")
-    th = random.choice(THEMES)
-    top, bot, acc = th["top"], th["bottom"], th["accent"]
+    style = pick_style()
+    if style == "brush":
+        theme = dict(PAPER_THEMES[1], ink=BRUSH_INK)
+    else:
+        theme = random.choices(PAPER_THEMES, weights=[2, 1])[0]
+    print(f"   ইমেজ স্টাইল: {style}")
 
-    img = Image.new("RGB", (W, H))
-    d = ImageDraw.Draw(img)
-    for y in range(H):
-        t = y / (H - 1)
-        d.line([(0, y), (W, y)], fill=tuple(int(top[i] + (bot[i] - top[i]) * t) for i in range(3)))
-    img = img.convert("RGBA")
+    canvas = paper(theme["base"], theme["grain"])
+    mask = Image.new("L", (W, H), 0)
+    md = ImageDraw.Draw(mask)
+    latin = find_latin_font()
+    words = title.split() or [title]
+    n = len(words)
 
-    pattern = Image.new("RGBA", (W, H), (0, 0, 0, 0))
-    pd = ImageDraw.Draw(pattern)
-    step = 108
-    for gy in range(0, H + step, step):
-        for gx in range(0, W + step, step):
-            star(pd, gx, gy, 46, acc + (34,))
-            star(pd, gx + step // 2, gy + step // 2, 22, acc + (22,))
-    img = Image.alpha_composite(img, pattern)
+    if style == "brush":
+        spec = font_spec("brush")
+        lines = split_balanced(words, 1 if n == 1 else min(4, n, max(2, -(-n // 2))))  # ~২ শব্দ প্রতি লাইনে
+        big = compose(md, spec, lines, [1.0] * len(lines), max_w=W * 0.84, max_h=H * 0.5,
+                      s_cap=190 if n > 2 else 250, gap_ratio=0.18, cy=H * 0.45, latin=latin, min_space=0.3)
+        if big >= 95:  # লেখা খুব ছোট হলে ব্রাশ ইফেক্টে অক্ষর পড়া যায় না, তাই পরিষ্কার রাখা
+            mask = brush_edges(mask)
+    else:
+        spec = font_spec("text")
+        k = 1 if n == 1 else min(6, n, max(2, -(-n // 2) + random.choice((0, 0, 1))))  # ~২ শব্দ প্রতি লাইনে
+        lines = split_balanced(words, k)
+        probe = Mixed(spec, 100, latin)
+        wu = [probe.length(md, ln) for ln in lines]
+        order = sorted(range(len(lines)), key=lambda i: -wu[i])
+        hero = {order[0]}  # সবচেয়ে চওড়া লাইন সবচেয়ে বড়; বাকিগুলো ছোট-মাঝারি
+        if len(lines) >= 4 and wu[order[1]] >= 0.8 * wu[order[0]] and random.random() < 0.5:
+            hero.add(order[1])
+        tiers = [1.0 if i in hero else random.choice((0.56, 0.68, 0.8)) for i in range(len(lines))]
+        compose(md, spec, lines, tiers, max_w=W * 0.76, max_h=H * 0.5,
+                s_cap=210 if n > 2 else 270, gap_ratio=0.08, cy=H * 0.46, latin=latin)
 
-    d = ImageDraw.Draw(img)
-    d.rounded_rectangle((44, 44, W - 44, H - 44), radius=30, outline=acc + (255,), width=5)
-    d.rounded_rectangle((64, 64, W - 64, H - 64), radius=22, outline=acc + (150,), width=2)
-
-    # উপরের অলংকরণ
-    d.line([(W // 2 - 260, 170), (W // 2 - 50, 170)], fill=acc, width=3)
-    d.line([(W // 2 + 50, 170), (W // 2 + 260, 170)], fill=acc, width=3)
-    star(d, W // 2, 170, 26, acc + (255,))
-    star(d, W // 2, 170, 14, acc + (255,))
-
-    path, latin = find_font(), find_latin_font()
-    if not latin:
-        print("⚠ ইংরেজি ফন্ট পাওয়া যায়নি — ইংরেজি অক্ষর বক্স হয়ে যেতে পারে")
-    max_w = W - 2 * 150
-    mf, lines, lh = None, [], 0
-    for size in range(124, 50, -6):
-        f = Mixed(path, latin, size)
-        ls = wrap(d, title, f, max_w)
-        if len(ls) <= 5 and all(f.length(d, x) <= max_w for x in ls):
-            mf, lines, lh = f, ls, int(size * 1.5)
-            break
-    if mf is None:
-        mf = Mixed(path, latin, 52)
-        lines, lh = wrap(d, title, mf, max_w), 78
-
-    block = lh * len(lines)
-    y0 = (H - block) // 2 - 30
-    for i, line in enumerate(lines):
-        mf.draw(d, W // 2, y0 + i * lh + lh // 2, line, (255, 255, 255))
-
-    uy = y0 + block + 30
-    d.line([(W // 2 - 90, uy), (W // 2 + 90, uy)], fill=acc, width=5)
-
-    if page_name:
-        for size in range(44, 27, -2):
-            small = Mixed(path, latin, size)
-            if small.length(d, page_name) <= W - 200:
-                break
-        small.draw(d, W // 2, H - 150, page_name, acc)
+    paint_ink(canvas, mask, theme["ink"], theme["grain"])
+    watermark(canvas, page_name, theme["ink"])
 
     buf = io.BytesIO()
-    img.convert("RGB").save(buf, "PNG", optimize=True)
+    canvas.save(buf, "PNG", optimize=True)
     return buf.getvalue()
 
 
