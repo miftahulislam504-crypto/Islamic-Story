@@ -2,7 +2,7 @@
 """Holy Word bot — Facebook Page এর জন্য ইসলামিক গল্প পোস্ট + কমেন্ট রিপ্লাই।
 
 ব্যবহার:
-    python bot.py post [--dry-run]      # গল্প + ইমেজ বানিয়ে পেজে শিডিউল/পোস্ট
+    python bot.py post [--dry-run]      # একটা হাদিস/আয়াত + রিলেটেড → গল্প (না পেলে সিঙ্গেল) + ইমেজ, পেজে পোস্ট
     python bot.py replies [--dry-run]   # নতুন কমেন্টে রিপ্লাই
 
 --dry-run দিলে ফেসবুকে কিছু লেখা হয় না (শুধু পড়ে দেখে), ফলাফল out/ ফোল্ডারে থাকে।
@@ -11,6 +11,7 @@ import argparse
 import io
 import itertools
 import json
+import math
 import os
 import random
 import re
@@ -198,15 +199,14 @@ def groq(messages, temperature=0.6, max_tokens=2000, effort="low"):
 # সোর্স: হাদিস ও কুরআন (ভেরিফায়েড ডেটাসেট থেকে; AI কিছু বানায় না)
 # ----------------------------------------------------------------------------
 
-
 _CACHE = {}
 
 
-def get_json(base_url):
+def get_json(base_url, suffixes=(".min.json", ".json")):
     """.min.json না পেলে .json — jsDelivr এর পরামর্শ অনুযায়ী ফলব্যাক। (একই রানে ক্যাশ)"""
     if base_url in _CACHE:
         return _CACHE[base_url]
-    for suffix in (".min.json", ".json"):
+    for suffix in suffixes:
         try:
             r = http("GET", base_url + suffix, timeout=120)
         except RuntimeError:
@@ -230,125 +230,344 @@ def grade_ok(h):
     return not any(w in names for w in WEAK_MARKS)
 
 
-def pick_hadith():
-    editions = HADITH_EDITIONS[:]
-    random.shuffle(editions)
-    for slug, name in editions:
+SURAH_NAMES = {
+    1: "আল-ফাতিহা", 2: "আল-বাকারা", 3: "আলে ইমরান", 4: "আন-নিসা", 5: "আল-মায়িদা",
+    6: "আল-আন'আম", 7: "আল-আ'রাফ", 8: "আল-আনফাল", 9: "আত-তাওবা", 10: "ইউনুস",
+    11: "হুদ", 12: "ইউসুফ", 13: "আর-রা'দ", 14: "ইবরাহীম", 15: "আল-হিজর",
+    16: "আন-নাহল", 17: "আল-ইসরা", 18: "আল-কাহফ", 19: "মারইয়াম", 20: "ত্বা-হা",
+    21: "আল-আম্বিয়া", 22: "আল-হাজ্জ", 23: "আল-মু'মিনূন", 24: "আন-নূর", 25: "আল-ফুরকান",
+    26: "আশ-শু'আরা", 27: "আন-নামল", 28: "আল-কাসাস", 29: "আল-আনকাবূত", 30: "আর-রূম",
+    31: "লুকমান", 32: "আস-সাজদা", 33: "আল-আহযাব", 34: "সাবা", 35: "ফাতির",
+    36: "ইয়াসীন", 37: "আস-সাফফাত", 38: "সোয়াদ", 39: "আয-যুমার", 40: "গাফির",
+    41: "ফুসসিলাত", 42: "আশ-শূরা", 43: "আয-যুখরুফ", 44: "আদ-দুখান", 45: "আল-জাসিয়া",
+    46: "আল-আহকাফ", 47: "মুহাম্মদ", 48: "আল-ফাতহ", 49: "আল-হুজুরাত", 50: "ক্বাফ",
+    51: "আয-যারিয়াত", 52: "আত-তূর", 53: "আন-নাজম", 54: "আল-ক্বামার", 55: "আর-রহমান",
+    56: "আল-ওয়াকিয়া", 57: "আল-হাদীদ", 58: "আল-মুজাদালা", 59: "আল-হাশর", 60: "আল-মুমতাহিনা",
+    61: "আস-সাফ", 62: "আল-জুমুআ", 63: "আল-মুনাফিকূন", 64: "আত-তাগাবুন", 65: "আত-তালাক",
+    66: "আত-তাহরীম", 67: "আল-মুলক", 68: "আল-কলম", 69: "আল-হাক্কাহ", 70: "আল-মা'আরিজ",
+    71: "নূহ", 72: "আল-জিন", 73: "আল-মুযযাম্মিল", 74: "আল-মুদ্দাসসির", 75: "আল-ক্বিয়ামাহ",
+    76: "আদ-দাহর", 77: "আল-মুরসালাত", 78: "আন-নাবা", 79: "আন-নাযি'আত", 80: "আবাসা",
+    81: "আত-তাকউইর", 82: "আল-ইনফিতার", 83: "আল-মুতাফফিফীন", 84: "আল-ইনশিকাক", 85: "আল-বুরূজ",
+    86: "আত-তারিক", 87: "আল-আ'লা", 88: "আল-গাশিয়া", 89: "আল-ফজর", 90: "আল-বালাদ",
+    91: "আশ-শামস", 92: "আল-লাইল", 93: "আদ-দুহা", 94: "আশ-শারহ", 95: "আত-তীন",
+    96: "আল-আলাক", 97: "আল-কদর", 98: "আল-বাইয়্যিনাহ", 99: "আয-যিলযাল", 100: "আল-আদিয়াত",
+    101: "আল-ক্বারিআ", 102: "আত-তাকাসুর", 103: "আল-আসর", 104: "আল-হুমাযাহ", 105: "আল-ফীল",
+    106: "কুরাইশ", 107: "আল-মাউন", 108: "আল-কাওসার", 109: "আল-কাফিরূন", 110: "আন-নাসর",
+    111: "আল-লাহাব", 112: "আল-ইখলাস", 113: "আল-ফালাক", 114: "আন-নাস",
+}
+
+TAFSIR_URL = "https://cdn.jsdelivr.net/gh/spa5k/tafsir_api@main/tafsir/bn-tafsir-ahsanul-bayaan"
+TAFSIR_NAME = "তাফসীর আহসানুল বায়ান"
+
+CAPTION_NOTE_SINGLE = ("শিক্ষাটুকু এআই-এর সহায়তায় লেখা। "
+                       "বিস্তারিত জানতে মূল গ্রন্থ দেখে নেওয়ার অনুরোধ রইল।")
+
+DEFAULT_TITLE = {"hadith": "আজকের হাদিস", "quran": "আজকের আয়াত"}
+
+
+def has_excluded(text):
+    return any(w in text for w in EXCLUDE_WORDS)
+
+
+def quran_ref(surah, first, last):
+    ayat = bn(first) if first == last else f"{bn(first)}–{bn(last)}"
+    return f"সূরা {SURAH_NAMES.get(surah, '')} ({bn(surah)}): আয়াত {ayat}"
+
+
+def load_quran():
+    """পুরো কুরআন (বাংলা অনুবাদ) — একবারেই। ফেরত: {সূরা: [(আয়াত, টেক্সট), ...]}"""
+    data = get_json(f"{CDN}/quran-api@1/editions/ben-muhiuddinkhan")
+    rows = data.get("quran", []) if isinstance(data, dict) else data
+    surahs = {}
+    for v in rows:
+        try:
+            s, n = int(v["chapter"]), int(v["verse"])
+        except (KeyError, TypeError, ValueError):
+            continue
+        t = re.sub(r"\s+", " ", str(v.get("text") or "")).strip()
+        if t:
+            surahs.setdefault(s, []).append((n, t))
+    if len(surahs) < 100:
+        raise RuntimeError("কুরআনের ডেটা লোড হয়নি")
+    return surahs
+
+
+REF_WORDS = ("প্রকাশনী", "ফাউন্ডেশন", "একাডেমী", "একাডেমি", "তাওহীদ", "ইসলামিক সেন্টার",
+             "হাঃ", "খণ্ড", "আহমাদ", "মুসলিম", "বুখারী", "তিরমিযী", "আবূ দাঊদ", "ইবনু মাজাহ")
+_TAIL_PAREN = re.compile(r"\s*\(([^()]*)\)\s*$")
+_TAIL_BRACKET = re.compile(r"\s*\[[০-৯\s,;:\-–/.]+\]\s*$")
+_REF_ONLY = re.compile(r"^[০-৯\s,;:\-–/.]+$")
+_SANAD_DOTS = re.compile(r"\.{4,}\s*")
+
+
+def _strip_tail(t):
+    while True:
+        m = _TAIL_BRACKET.search(t)  # শেষের [৩৬১৪] ধরনের ক্রস-রেফারেন্স
+        if m:
+            t = t[:m.start()].rstrip()
+            continue
+        m = _TAIL_PAREN.search(t)
+        if m and (_REF_ONLY.match(m.group(1)) or any(w in m.group(1) for w in REF_WORDS)):
+            t = t[:m.start()].rstrip()
+            continue
+        return t
+
+
+def tidy_hadith(t):
+    """ডেটাসেটের বাড়তি অংশ ছাঁটে: শেষের রেফারেন্স-বন্ধনী (অন্য বইয়ের নম্বর, প্রকাশনী),
+    মাঝে প্রকাশনী-বন্ধনীর পরের অতিরিক্ত সনদ-টীকা, আর শুরুর সনদ-তালিকা ('..... ' পর্যন্ত)।
+    বর্ণনাকারী সাহাবীর নাম ও হাদিসের মূল কথা যেমন আছে তেমনই থাকে।"""
+    t = re.sub(r"\s+", " ", t).strip()
+    m = re.search(r"\(\s*আধুনিক প্রকাশনী", t)
+    if m and m.start() > 100:
+        t = t[:m.start()]
+    t = _strip_tail(t.rstrip())
+    last = None
+    for last in _SANAD_DOTS.finditer(t[:400]):
+        pass
+    if last:
+        t = t[last.end():].strip()
+    return t
+
+
+def load_hadith():
+    """বুখারী + মুসলিম। ডেটা-কর্মী ফিল্টার: দৈর্ঘ্য, গ্রেড, স্পর্শকাতর শব্দ।"""
+    docs = []
+    for slug, name in HADITH_EDITIONS:
         try:
             data = get_json(f"{CDN}/hadith-api@1/editions/{slug}")
         except RuntimeError as e:
             print("⚠", e)
             continue
         items = data.get("hadiths", []) if isinstance(data, dict) else data
-        good = [h for h in items
-                if isinstance(h.get("text"), str) and 600 <= len(h["text"]) <= 1800
-                and grade_ok(h) and not any(w in h["text"] for w in EXCLUDE_WORDS)]
-        if not good:
-            continue
-        hinted = [h for h in good if any(k in h["text"] for k in NARRATIVE_HINTS)]
-        h = random.choice(hinted if hinted and random.random() < 0.95 else good)
-        number = h.get("hadithnumber")
-        return {
-            "kind": "hadith",
-            "ref": f"{name}, হাদিস নং {bn(number)}",
-            "text": re.sub(r"\s+", " ", h["text"]).strip(),
-        }
-    raise RuntimeError("কোনো হাদিস লোড করা যায়নি")
+        for h in items:
+            t = h.get("text")
+            if not isinstance(t, str):
+                continue
+            if re.match(r"\s*[\u0600-\u06FF]", t):  # আরবি অধ্যায়-শিরোনাম দিয়ে শুরু — বাদ
+                continue
+            t = tidy_hadith(t)
+            if not (100 <= len(t) <= 4000) or not grade_ok(h) or has_excluded(t):
+                continue
+            if "প্রকাশনী" in t or "ইসলামিক ফাউন্ডেশন" in t:  # ছাঁটার পরেও রেফারেন্স থেকে গেলে বাদ
+                continue
+            if len(t) < 500 and ("পূর্বোক্ত" in t or "অনুরূপ" in t):  # শুধু 'আগের হাদিসের মতো' ধরনের বর্ণনা
+                continue
+            docs.append({"kind": "hadith", "i": len(docs), "text": t,
+                         "ref": f"{name}, হাদিস নং {bn(h.get('hadithnumber'))}"})
+    if not docs:
+        raise RuntimeError("কোনো হাদিস লোড করা যায়নি")
+    return docs
 
 
-def pick_quran():
-    surah = random.choice(list(STORY_SURAHS))
-    data = get_json(f"{CDN}/quran-api@1/editions/ben-muhiuddinkhan/{surah}")
-    rows = data.get("chapter", []) if isinstance(data, dict) else data
-    verses = [(int(v["verse"]), str(v["text"]).strip()) for v in rows if v.get("text")]
-    if len(verses) < 5:
-        raise RuntimeError("সূরার আয়াত লোড হয়নি")
-    for _ in range(20):
-        length = random.randint(6, 12)
-        start = random.randint(0, max(0, len(verses) - length))
-        chunk = verses[start:start + length]
+# ----------------------------------------------------------------------------
+# রিলেটেড খোঁজা: শব্দ-মিল (বিরল শব্দের ওজন বেশি) — AI নয়, তাই নম্বর/রেফারেন্স বানানোর ভয় নেই
+# ----------------------------------------------------------------------------
+
+_NORM = str.maketrans({
+    "ী": "ি", "ূ": "ু", "শ": "স", "ষ": "স", "ণ": "ন", "য": "জ", "ৎ": "ত",
+    "\u09df": "জ", "\u09dc": "ড", "\u09dd": "ঢ",
+    "়": None, "ঃ": None, "ঁ": None, "\u200c": None, "\u200d": None,
+})
+BN_WORD = re.compile(r"[\u0980-\u09e5\u09f0-\u09ff]+")  # বাংলা অক্ষর (সংখ্যা বাদে)
+SUFFIXES = ("গুলোকে", "গুলোর", "গুলোতে", "গুলো", "গুলি", "দেরকে", "দের", "েরা", "ের",
+            "কে", "রা", "তে", "ে", "র", "ও", "ই", "টি", "টা")
+
+
+def _stem(w):
+    for suf in SUFFIXES:
+        if w.endswith(suf) and len(w) - len(suf) >= 3:
+            return w[:-len(suf)]
+    return w
+
+
+def tokens(text):
+    return {s for s in (_stem(w) for w in BN_WORD.findall(text.translate(_NORM))) if len(s) >= 3}
+
+
+class Index:
+    def __init__(self, docs):
+        self.docs = docs
+        self.toks = [tokens(d["text"]) for d in docs]
+        df = {}
+        for s in self.toks:
+            for t in s:
+                df[t] = df.get(t, 0) + 1
+        n = len(docs)
+        # খুব সাধারণ শব্দ (আল্লাহ, বলল, ...) বাদ; বাকিদের ওজন = বিরলতা
+        self.idf = {t: math.log(n / c) for t, c in df.items() if c <= max(8, n * 0.02)}
+        self.inv = {}
+        self.norm = []
+        for i, s in enumerate(self.toks):
+            tot = 0.0
+            for t in s:
+                if t in self.idf:
+                    self.inv.setdefault(t, []).append(i)
+                    tot += self.idf[t] ** 2
+            self.norm.append(math.sqrt(tot) or 1.0)
+
+    def related(self, text, skip=None, k=2, min_hits=3, min_sim=0.0):
+        """idf-ওজনযুক্ত কোসাইন মিল। শর্ত পূরণ না হলে ফাঁকা তালিকা (= সিঙ্গেল পোস্ট)।"""
+        q = [t for t in tokens(text) if t in self.idf]
+        qn = math.sqrt(sum(self.idf[t] ** 2 for t in q)) or 1.0
+        dot, hits = {}, {}
+        for t in q:
+            w2 = self.idf[t] ** 2
+            for i in self.inv.get(t, ()):
+                dot[i] = dot.get(i, 0.0) + w2
+                hits[i] = hits.get(i, 0) + 1
+        ranked = sorted(((d / (qn * self.norm[i]), i) for i, d in dot.items()
+                         if i != skip and hits[i] >= min_hits), reverse=True)
+        return [dict(self.docs[i], sim=round(sm, 3)) for sm, i in ranked[:k] if sm >= min_sim]
+
+
+def quran_docs(surahs):
+    docs = []
+    for s, verses in surahs.items():
+        for n, t in verses:
+            if len(t) >= 40 and not has_excluded(t):
+                docs.append({"kind": "quran", "i": len(docs), "text": t, "ref": quran_ref(s, n, n)})
+    return docs
+
+
+# ----------------------------------------------------------------------------
+# প্রাইমারি সোর্স বাছাই (একটাই) + রিলেটেড সংগ্রহ
+# ----------------------------------------------------------------------------
+
+
+def pick_hadith(docs, seen):
+    pool = [d for d in docs if 150 <= len(d["text"]) <= 1500 and d["ref"] not in seen]
+    if not pool:
+        raise RuntimeError("হাদিস পাওয়া যায়নি")
+    hinted = [d for d in pool if any(k in d["text"] for k in NARRATIVE_HINTS)]
+    return random.choice(hinted if hinted and random.random() < 0.6 else pool)
+
+
+def pick_quran(surahs, seen):
+    """একটা আয়াত; খুব ছোট হলে পরের ১-২ আয়াত জুড়ে (সর্বোচ্চ ৩)।"""
+    for _ in range(80):
+        s = random.choice(list(STORY_SURAHS)) if random.random() < 0.5 else random.choice(list(surahs))
+        verses = surahs[s]
+        j = random.randrange(len(verses))
+        chunk = [verses[j]]
+        while len(" ".join(t for _, t in chunk)) < 90 and len(chunk) < 3 and j + len(chunk) < len(verses):
+            chunk.append(verses[j + len(chunk)])
         first, last = chunk[0][0], chunk[-1][0]
-        if any(first <= b and last >= a for a, b in BLOCKED_RANGES.get(surah, [])):
+        plain = " ".join(t for _, t in chunk)
+        if not 60 <= len(plain) <= 700 or has_excluded(plain):
             continue
-        text = " ".join(f"({bn(n)}) {t}" for n, t in chunk)
-        if 500 <= len(text) <= 1700:
-            return {
-                "kind": "quran",
-                "ref": f"সূরা {STORY_SURAHS[surah]} ({bn(surah)}): আয়াত {bn(first)}–{bn(last)}",
-                "text": text,
-            }
-    raise RuntimeError("উপযুক্ত আয়াতের অংশ পাওয়া যায়নি")
+        if any(first <= b and last >= a for a, b in BLOCKED_RANGES.get(s, [])):
+            continue
+        ref = quran_ref(s, first, last)
+        if ref in seen:
+            continue
+        text = plain if len(chunk) == 1 else " ".join(f"({bn(n)}) {t}" for n, t in chunk)
+        return {"kind": "quran", "ref": ref, "text": text, "plain": plain,
+                "surah": s, "first": first, "last": last}
+    raise RuntimeError("উপযুক্ত আয়াত পাওয়া যায়নি")
 
 
-def pick_book():
-    """books.json (তুমি নিজে যাচাই করে দেওয়া নির্ভরযোগ্য বইয়ের অংশ) থেকে।"""
-    try:
-        with open("books.json", encoding="utf-8") as f:
-            items = json.load(f)
-    except (OSError, ValueError):
-        raise RuntimeError("books.json নেই বা পড়া যায়নি")
-    items = [b for b in items if isinstance(b, dict) and b.get("ref")
-             and 200 <= len(str(b.get("text", ""))) <= 1800]
-    if not items:
-        raise RuntimeError("books.json এ ব্যবহারযোগ্য অংশ নেই")
-    b = random.choice(items)
-    return {"kind": "book", "ref": str(b["ref"]).strip(),
-            "text": re.sub(r"\s+", " ", str(b["text"])).strip()}
-
-
-def pick_source():
-    q = float(cfg("QURAN_RATIO", "0.4"))
-    pool = {"quran": (pick_quran, q), "hadith": (pick_hadith, 1 - q)}
-    if os.path.exists("books.json"):
-        pool["book"] = (pick_book, float(cfg("BOOK_RATIO", "0.25")))
-    names = list(pool)
-    first = random.choices(names, weights=[pool[n][1] for n in names])[0]
-    order = [pool[first][0]] + [pool[n][0] for n in names if n != first]
-    for fn in order:
+def tafsir_notes(p):
+    """আহসানুল বায়ানের টীকা অংশ (প্রতিটি ফাইলের প্রথম অংশ আয়াতের অনুবাদ, তাই বাদ)। না থাকলে None।"""
+    parts = []
+    for n in range(p["first"], min(p["last"], p["first"] + 2) + 1):
         try:
-            return fn()
+            d = get_json(f"{TAFSIR_URL}/{p['surah']}/{n}", suffixes=(".json",))
+        except RuntimeError:
+            continue
+        t = str(d.get("text", "")) if isinstance(d, dict) else ""
+        m = re.search(r"\n\s*\n\s*\[", t)
+        if m:
+            parts.append(t[m.start():].strip())
+    text = re.sub(r"\s+", " ", " ".join(parts)).strip()
+    if len(text) < 80:
+        return None
+    if len(text) > 1000:
+        cut = text[:1000]
+        text = cut[:cut.rfind("।") + 1] if "।" in cut[200:] else cut
+    return {"kind": "tafsir", "text": text,
+            "ref": f"{TAFSIR_NAME}, সূরা {SURAH_NAMES.get(p['surah'], '')} ({bn(p['surah'])}): "
+                   f"আয়াত {bn(p['first']) if p['first'] == p['last'] else bn(p['first']) + '–' + bn(p['last'])}"}
+
+
+class Corpus:
+    """কুরআন + হাদিস একবার লোড করে ইনডেক্স বানায় (একই রানে)।"""
+
+    def __init__(self):
+        self.surahs = load_quran()
+        self.hadith = load_hadith()
+        self.h_ix = Index(self.hadith)
+        self.q_ix = Index(quran_docs(self.surahs))
+
+
+def pick_primary(corpus, seen):
+    q = float(cfg("QURAN_RATIO", "0.4"))
+    order = ["quran", "hadith"] if random.random() < q else ["hadith", "quran"]
+    for kind in order:
+        try:
+            if kind == "hadith":
+                return dict(pick_hadith(corpus.hadith, seen))
+            return pick_quran(corpus.surahs, seen)
         except RuntimeError as e:
             print("⚠", e)
     raise RuntimeError("কোনো সোর্স পাওয়া যায়নি")
 
 
+def find_related(corpus, p):
+    """হাদিস হলে: রিলেটেড হাদিস + আয়াত। আয়াত হলে: তাফসির + রিলেটেড হাদিস।"""
+    out = []
+    # থ্রেশহোল্ড কড়া রাখা হয়েছে: ভুল রিলেটেড জোড়ার চেয়ে সিঙ্গেল পোস্ট ভালো। (চূড়ান্ত সিদ্ধান্ত AI-র ধাপ-১ এ)
+    if p["kind"] == "hadith":
+        out += corpus.h_ix.related(p["text"], skip=p["i"], k=2, min_hits=3, min_sim=0.30)
+        out += corpus.q_ix.related(p["text"], k=2, min_hits=3, min_sim=0.20)
+    else:
+        notes = tafsir_notes(p)
+        if notes:
+            out.append(notes)
+        out += corpus.h_ix.related(p["plain"], k=2, min_hits=3, min_sim=0.25)
+    return out
+
+
 # ----------------------------------------------------------------------------
-# গল্প লেখা + যাচাই
+# গল্প লেখা + যাচাই (একটাই AI কল; দরকার হলে সমস্যা জানিয়ে একবার পুনরায়)
 # ----------------------------------------------------------------------------
 
-STORY_SYSTEM = """You are a skilled Bengali storyteller writing for a respectful Islamic Facebook page. Turn the SOURCE into an engaging, well-told story (গল্প) in simple Bengali.
+COMPOSE_SYSTEM = """You are a skilled Bengali storyteller writing for a respectful Islamic Facebook page.
+You receive one PRIMARY source (a hadith or Quran verses, in Bengali translation) and a few numbered CANDIDATE sources found by keyword search. A candidate is a hadith, Quran verses, or TAFSIR notes (explanation, not scripture).
 
-HOW TO WRITE
-- Length: 200-380 words as far as the source honestly supports (never pad with invented details), in 4-6 short paragraphs separated by blank lines.
-- Voice: a warm storyteller (গল্পকারের ভাষা), flowing and easy to read; not a dry summary and not a word-for-word translation.
-- Start with 1-2 sentences that introduce the situation or theme, using only what the source says.
-- Retell the events or teaching in order, in your OWN words, with natural transitions. Do NOT copy sentences from the source. You may quote the exact words of the Prophet ﷺ or of the Quran only when they appear in the source, and only as short quotes.
-- Cover EVERY part of the source in order: each verse or sentence of the source becomes one or two sentences of narration, so nothing is skipped. This is what gives the story its length; never add invented details to make it longer.
-- Do NOT explain, interpret or draw rulings inside the story body: keep it a faithful retelling. General reflections belong only in the lesson.
-- If the source has no event, tell it as an explanatory narrative (for example "রাসূলুল্লাহ ﷺ শিক্ষা দিয়েছেন ...") without inventing any scene.
+STEP 1 - CHOOSE RELATED CANDIDATES
+Keep a candidate only if it is truly about the same event, person or teaching as the PRIMARY: it adds the missing part of the event, the context, or the same teaching. Sharing a few words is NOT enough. Usually 0-2 candidates qualify; when unsure, leave it out. Write the kept numbers in "used" (an empty list when none qualifies).
+"suitable": false only if the PRIMARY itself is purely a technical ruling or rule list with no teaching or story, or is not suitable for a general family audience.
+
+STEP 2 - WRITE
+If "used" is not empty: write ONE connected story (গল্প) in simple Bengali that weaves the PRIMARY and the kept candidates together in a natural order.
+- Length: 150-350 words as far as the sources honestly support (never pad with invented details), in 3-5 short paragraphs separated by blank lines.
+- Voice: a warm storyteller (গল্পকারের ভাষা); not a dry summary and not a word-for-word translation. Retell in your OWN words. You may quote the exact words of the Prophet ﷺ or of the Quran only when they appear in the sources, as short quotes.
+- Cover the PRIMARY fully and in order, plus the kept candidates; do not skip parts.
+- TAFSIR notes are explanation: introduce them as "তাফসীরে বলা হয়েছে ..." and never present them as words of Allah or of the Prophet ﷺ.
+- No explanation, interpretation or ruling of your own inside the story.
+If "used" is empty: "story" must be "" (the PRIMARY will be posted as it is). Still write the title and the lesson for the PRIMARY.
 
 ACCURACY RULES (STRICT)
-1. Facts come ONLY from the source. Never invent names, numbers, places, time of day, weather, feelings, thoughts, appearance, motives, dialogue or events. Never put words in the mouth of the Prophet ﷺ, companions, prophets or angels beyond the source. Every sentence of the story must be traceable to a sentence of the source.
-   Specifically do NOT add: endearments or forms of address (like "dear father"), emotion words or adverbs (like "sadly", "joyfully", "in grief"), or scene-setting about sky, clouds, wind, light or surroundings, unless the source itself says so.
-2. Mention no other verse, hadith, narrator, scholar or book than the given reference.
+1. Facts come ONLY from the PRIMARY and the kept candidates. Never invent names, numbers, places, time of day, weather, feelings, thoughts, appearance, motives, dialogue or events. Never put words in the mouth of the Prophet ﷺ, companions, prophets or angels beyond the sources. Do NOT add endearments, emotion words or adverbs, or scene-setting about sky, clouds, wind, light or surroundings, unless a source says so.
+2. Mention no other verse, hadith, narrator, scholar or book. Never write a hadith number, verse number or any reference.
 3. Give no fatwa or ruling.
 4. Honorifics: রাসূলুল্লাহ ﷺ; after a companion's name (রাদিয়াল্লাহু আনহু); after a prophet's name (আলাইহিস সালাম).
 5. Write numbers in words, never digits. Bengali only. Never use emojis.
-6. Return "suitable": false only if the source is purely a technical ruling or a rule list with no teaching or story at all.
 
-lesson (শিক্ষা): 2-4 sentences of practical moral lessons that follow directly from the source and are widely agreed Islamic values (for example patience, honesty, gratitude, kindness). No new rulings, no new facts, no other verses or hadith.
+title: 3-8 Bengali words describing the story or the teaching, no quotation marks, no emoji.
+lesson (শিক্ষা): ONE or TWO short sentences with a practical moral that follows directly from the sources and is a widely agreed Islamic value (for example patience, honesty, gratitude, kindness). No new rulings, no new facts, no other verses or hadith.
 
 Return ONLY a JSON object:
-{"suitable": true or false, "title": "...", "story": "...", "lesson": "..."}
-title: 3-8 Bengali words describing the story, no quotation marks, no emoji."""
+{"suitable": true, "used": [1], "title": "...", "story": "...", "lesson": "..."}"""
 
 VERIFY_SYSTEM = """You are a strict fact-checker for Islamic content.
-List every factual claim made in the STORY (events, people, names, places, objects, numbers, actions, quoted words, causes, outcomes, descriptions, rulings) and check each one against the SOURCE.
+List every factual claim made in the STORY (events, people, names, places, objects, numbers, actions, quoted words, causes, outcomes, descriptions, rulings) and check each one against the SOURCES (hadith, Quran verses, tafsir notes).
 Return ONLY JSON: {"claims": [{"claim": "...", "supported": true or false}], "lesson_ok": true or false, "faithful": true or false}
 Write each claim briefly in English.
-Pay special attention to additions such as endearments or forms of address, emotion words or adverbs, scene-setting about sky, weather or surroundings, motives, and quotations that are not in the SOURCE: each one is a claim with supported=false.
-supported=true if the SOURCE states or directly implies the claim. Storytelling transitions, simple rewording and explaining the SOURCE's own meaning are fine and are not claims. Invented scene-setting, feelings, appearance, time, weather, motives, dialogue or extra background are supported=false.
-lesson_ok=true if the LESSON only draws general moral lessons from the SOURCE, without new rulings, new facts, or other verses or hadith.
+Pay special attention to additions such as endearments or forms of address, emotion words or adverbs, scene-setting about sky, weather or surroundings, motives, and quotations that are not in the SOURCES: each one is a claim with supported=false.
+supported=true if the SOURCES state or directly imply the claim. Storytelling transitions, simple rewording and explaining the SOURCES' own meaning are fine and are not claims. Invented scene-setting, feelings, appearance, time, weather, motives, dialogue or extra background are supported=false.
+lesson_ok=true if the LESSON only draws general moral lessons from the SOURCES, without new rulings, new facts, or other verses or hadith.
 faithful=true only if every claim is supported and lesson_ok is true."""
 
 DIGIT_RE = re.compile(r"[0-9০-৯]")
@@ -384,48 +603,54 @@ def copy_ratio(story, source):
     return len(g & _grams(source)) / len(g) if g else 0.0
 
 
-def validate(res, src_text=""):
-    title, story, lesson = res["title"], res["story"], res["lesson"]
-    min_story = max(600, min(1000, int(len(src_text) * 0.5))) if src_text else 800
-    if not (3 <= len(title) <= 80 and min_story <= len(story) <= 4500 and 40 <= len(lesson) <= 800):
-        return f"দৈর্ঘ্য ঠিক নেই (গল্প {len(story)} অক্ষর, দরকার কমপক্ষে {min_story})"
-    full = f"{title} {story} {lesson}"
+def check_small(title, lesson):
+    """শিরোনাম + শিক্ষা (সিঙ্গেল পোস্টের জন্যও)।"""
+    if not 3 <= len(title) <= 80:
+        return f"শিরোনামের দৈর্ঘ্য ঠিক নেই ({len(title)} অক্ষর)"
+    if not 20 <= len(lesson) <= 450:
+        return f"শিক্ষার দৈর্ঘ্য ঠিক নেই ({len(lesson)} অক্ষর, ১-২ ছোট বাক্য দরকার)"
+    full = f"{title} {lesson}"
     if DIGIT_RE.search(full):
-        return "সংখ্যা (ডিজিট) আছে"
+        return "শিরোনাম/শিক্ষায় সংখ্যা (ডিজিট) আছে"
     if bengali_ratio(full) < 0.8:
         return "বাংলা অনুপাত কম"
     if "http" in full.lower():
         return "লিংক আছে"
-    if src_text and copy_ratio(story, src_text) > 0.30:
-        return "সোর্স থেকে প্রায় হুবহু কপি, গল্প হয়নি"
     return ""
 
 
-def write_story(src):
-    user = (f"Source type: {src['kind']}\nReference: {src['ref']}\n"
-            f"Source text (Bengali translation):\n{src['text']}")
-    res = groq([{"role": "system", "content": STORY_SYSTEM},
-                {"role": "user", "content": user}],
-               temperature=0.6, max_tokens=2500, effort="medium")
-    if not res.get("suitable"):
-        return None
-    return {k: clean(res.get(k)) for k in ("title", "story", "lesson")}
+def check_story(title, story, lesson, src_text):
+    problem = check_small(title, lesson)
+    if problem:
+        return problem
+    if not 450 <= len(story) <= 4200:
+        return f"গল্পের দৈর্ঘ্য ঠিক নেই ({len(story)} অক্ষর, দরকার ৪৫০–৪২০০)"
+    if DIGIT_RE.search(story):
+        return "গল্পে সংখ্যা (ডিজিট) আছে — সব সংখ্যা কথায় লেখো"
+    if bengali_ratio(story) < 0.8:
+        return "বাংলা অনুপাত কম"
+    if "http" in story.lower():
+        return "লিংক আছে"
+    if copy_ratio(story, src_text) > 0.45:
+        return "সোর্স থেকে প্রায় হুবহু কপি, নিজের ভাষায় আবার লেখো"
+    return ""
 
 
-def verify_story(src, res):
-    user = f"SOURCE:\n{src['text']}\n\nSTORY:\n{res['story']}\n\nLESSON:\n{res['lesson']}"
+def verify_story(sources, title, story, lesson):
+    """ফেরত: ("" = ঠিক আছে) বা সমস্যার বিবরণ।"""
+    src = "\n\n".join(f"[{d['kind']}] {d['text']}" for d in sources)
     out = groq([{"role": "system", "content": VERIFY_SYSTEM},
-                {"role": "user", "content": user}], temperature=0.0, max_tokens=1500, effort="medium")
+                {"role": "user", "content": f"SOURCES:\n{src}\n\nSTORY:\n{story}\n\nLESSON:\n{lesson}"}],
+               temperature=0.0, max_tokens=1500, effort="medium")
     claims = out.get("claims") or []
-    bad = [c.get("claim") for c in claims if isinstance(c, dict) and not c.get("supported")]
+    bad = [str(c.get("claim")) for c in claims if isinstance(c, dict) and not c.get("supported")]
     if not claims or bad or out.get("lesson_ok") is False or not out.get("faithful"):
-        print("   যাচাই ব্যর্থ:", bad or "ক্লেইম তালিকা নেই / শিক্ষা অংশে সমস্যা")
-        return False
-    return True
+        return "unsupported claims: " + ("; ".join(bad) if bad else "the lesson or the claim list is not acceptable")
+    return ""
 
 
 def recent_refs():
-    """পেজের শেষ ১০০ পোস্টের সূত্র লাইন থেকে, যাতে একই সূত্র আবার না আসে।"""
+    """পেজের শেষ ১০০ পোস্টের সূত্র লাইন থেকে (একাধিক সূত্র ';' দিয়ে আলাদা), যাতে একই সূত্র আবার না আসে।"""
     try:
         posts = fb("GET", f"{need('FB_PAGE_ID')}/published_posts",
                    {"fields": "message", "limit": "100"}).get("data", [])
@@ -436,81 +661,106 @@ def recent_refs():
     for p in posts:
         m = re.search(r"সূত্র:\s*(.+)", p.get("message") or "")
         if m:
-            refs.add(m.group(1).strip())
+            refs.update(r.strip() for r in m.group(1).split(";") if r.strip())
     return refs
 
 
-SCREEN_SYSTEM = """You screen source texts (Bengali translations of Quran verses or hadith) for a general-audience Islamic story page.
-Return ONLY JSON: {"ok": true or false, "reason": "max 12 words in English"}
-ok=true only if the text (a) contains a clear event, scene or narrative, or a clear moral teaching that can be retold as a short story without adding anything, and (b) is suitable for a general family audience.
-ok=false if it is mainly a legal or ritual ruling (purification, prayer procedure, zakat, inheritance, marriage, divorce, trade rules), a list of rules, concerns intimate or sexual matters, bodily discharge, blood, criminal punishments, graphic killing, or is fragmentary and lacks context."""
+def compose_post(primary, cands):
+    """একটা সোর্স + রিলেটেড প্রার্থী → AI। সর্বোচ্চ ২ বার (দ্বিতীয়বার সমস্যা জানিয়ে)।
+    ফেরত: {"mode": "unsuitable"} অথবা {"mode": "story"/"single", title, story, lesson, used}"""
+    blocks = [f"PRIMARY ({primary['kind']}):\n{primary['text']}"]
+    if cands:
+        blocks.append("CANDIDATES:")
+        for n, c in enumerate(cands, 1):
+            blocks.append(f"[{n}] ({c['kind']}):\n{c['text'][:600]}")
+    else:
+        blocks.append("CANDIDATES: none (so \"used\" must be [] and \"story\" must be \"\")")
+    messages = [{"role": "system", "content": COMPOSE_SYSTEM},
+                {"role": "user", "content": "\n\n".join(blocks)}]
+    fallback_tl = None  # গল্প ব্যর্থ হলেও শিরোনাম+শিক্ষা ঠিক থাকলে সিঙ্গেল পোস্টে কাজে লাগবে
+    for attempt in (1, 2):
+        res = groq(messages, temperature=0.5, max_tokens=2500, effort="medium")
+        if res.get("suitable") is False:
+            return {"mode": "unsuitable"}
+        title, story, lesson = (clean(res.get(k)) for k in ("title", "story", "lesson"))
+        used = []
+        for x in res.get("used") or []:
+            try:
+                idx = int(x)
+            except (ValueError, TypeError):
+                continue
+            if 1 <= idx <= len(cands) and cands[idx - 1] not in used:
+                used.append(cands[idx - 1])
+        if not used:
+            story = ""
+        if not check_small(title, lesson):
+            fallback_tl = (title, lesson)
+
+        if story:
+            problem = check_story(title, story, lesson, " ".join(d["text"] for d in [primary] + used))
+            if not problem and cfg("VERIFY", "1") != "0":
+                problem = verify_story([primary] + used, title, story, lesson)
+            if not problem:
+                return {"mode": "story", "title": title, "story": story, "lesson": lesson, "used": used}
+            print(f"   → গল্প বাতিল ({attempt}/২): {problem}")
+            note = ("Rewrite the whole JSON fixing this. If the problem cannot be fixed, "
+                    "set \"used\" to [] and \"story\" to \"\".")
+        else:
+            problem = check_small(title, lesson)
+            if not problem:
+                return {"mode": "single", "title": title, "story": "", "lesson": lesson, "used": []}
+            print(f"   → শিরোনাম/শিক্ষা বাতিল ({attempt}/২): {problem}")
+            note = "Rewrite the whole JSON fixing this."
+        messages += [{"role": "assistant", "content": json.dumps(res, ensure_ascii=False)},
+                     {"role": "user", "content": f"Rejected: {problem}. {note}"}]
+
+    # দুবারেও গল্প হয়নি → সিঙ্গেল পোস্ট (মূল সোর্স যেমন আছে)
+    title, lesson = fallback_tl or (DEFAULT_TITLE[primary["kind"]], "")
+    return {"mode": "single", "title": title, "story": "", "lesson": lesson, "used": []}
 
 
-def screen_source(src):
-    out = groq([{"role": "system", "content": SCREEN_SYSTEM},
-                {"role": "user", "content": f"{src['ref']}\n\n{src['text']}"}],
-               temperature=0.0, max_tokens=150)
-    if not out.get("ok"):
-        print(f"   → স্ক্রিনে বাদ: {out.get('reason', '')}")
-        return False
-    return True
-
-
-def pick_screened(seen, limit=10):
-    for _ in range(limit):
-        src = pick_source()
-        for _ in range(10):
-            if src["ref"] not in seen:
-                break
-            src = pick_source()
-        print(f"   সোর্স দেখছি: {src['ref']}")
-        if screen_source(src):
-            return src
-    raise RuntimeError("স্ক্রিনিং পাস করা সোর্স মেলেনি")
-
-
-def make_story(max_tries=6):
+def make_post(max_picks=4):
     seen = recent_refs()
-    for attempt in range(1, max_tries + 1):
+    corpus = Corpus()
+    for n in range(1, max_picks + 1):
+        primary = pick_primary(corpus, seen)
+        cands = find_related(corpus, primary)
+        print(f"[{n}] সোর্স: {primary['ref']}")
+        print("    রিলেটেড প্রার্থী:", "; ".join(c["ref"] for c in cands) or "নেই")
         try:
-            print(f"[{attempt}] চেষ্টা")
-            src = pick_screened(seen)
-            print(f"   নির্বাচিত: {src['ref']}")
-            res = write_story(src)
-            if not res:
-                print("   → গল্পের জন্য অনুপযুক্ত, আরেকটা দেখছি")
-                continue
-            problem = validate(res, src['text'])
-            if problem:
-                print("   → বাতিল:", problem)
-                continue
-            if cfg("VERIFY", "1") != "0" and not verify_story(src, res):
-                continue
-            return res, src
+            res = compose_post(primary, cands)
         except RuntimeError as e:
-            print("   ⚠", e)
-            time.sleep(5)
-    sys.exit("❌ কয়েকবার চেষ্টাতেও উপযুক্ত গল্প তৈরি হয়নি")
+            print("   ⚠ AI ব্যর্থ, সিঙ্গেল পোস্ট করছি:", e)
+            res = {"mode": "single", "title": DEFAULT_TITLE[primary["kind"]], "story": "", "lesson": "", "used": []}
+        if res["mode"] == "unsuitable":
+            print("   → সোর্সটি পোস্টের জন্য অনুপযুক্ত, আরেকটা দেখছি")
+            seen.add(primary["ref"])
+            continue
+        res["primary"] = primary
+        print(f"   ফলাফল: {'গল্প (' + str(len(res['used'])) + 'টি রিলেটেড)' if res['mode'] == 'story' else 'সিঙ্গেল পোস্ট'}")
+        return res
+    sys.exit("❌ কয়েকবার চেষ্টাতেও উপযুক্ত সোর্স মেলেনি")
 
 
-def build_caption(res, src):
-    kind_tags = {"quran": "#কুরআনের_গল্প #কুরআন", "hadith": "#হাদিসের_গল্প #হাদিস",
-                 "book": "#ইসলামিক_বই"}
-    tags = "#ইসলামিক_গল্প #ইসলাম " + kind_tags.get(src["kind"], "")
+def build_caption(post):
+    p, mode = post["primary"], post["mode"]
+    tags = {("story", "quran"): "#ইসলামিক_গল্প #ইসলাম #কুরআনের_গল্প #কুরআন",
+            ("story", "hadith"): "#ইসলামিক_গল্প #ইসলাম #হাদিসের_গল্প #হাদিস",
+            ("single", "quran"): "#ইসলাম #কুরআন #আজকের_আয়াত",
+            ("single", "hadith"): "#ইসলাম #হাদিস #আজকের_হাদিস"}[(mode, p["kind"])]
     tags = cfg("HASHTAGS", tags)
-    note = cfg("CAPTION_NOTE", CAPTION_NOTE_DEFAULT)
+    note = cfg("CAPTION_NOTE", CAPTION_NOTE_DEFAULT if mode == "story" else CAPTION_NOTE_SINGLE)
     if note == "-":
         note = ""
-    parts = [
-        res["title"].strip(),
-        res["story"].strip(),
-        f"শিক্ষা: {res['lesson'].strip()}",
-        f"সূত্র: {src['ref']}",
-    ]
+    refs = [p["ref"]] + [d["ref"] for d in post["used"]]
+    parts = [post["title"].strip(), (post["story"] if mode == "story" else p["text"]).strip()]
+    if post["lesson"]:
+        parts.append(f"শিক্ষা: {post['lesson'].strip()}")
+    parts.append(f"সূত্র: {'; '.join(refs)}")  # শুধু আয়াত/হাদিস নম্বর — পুরো টেক্সট নয়
     if note:
         parts.append(note)
     parts.append(tags)
-    return "\n\n".join(parts)
+    return "\n\n".join(parts), refs
 
 
 # ----------------------------------------------------------------------------
@@ -901,25 +1151,25 @@ def publish(img_bytes, caption, ref=""):
 
 
 def run_post(dry):
-    res, src = make_story()
-    caption = build_caption(res, src)
+    post = make_post()
+    caption, refs = build_caption(post)
     name = page_name()
-    img = render_image(res["title"].strip(), name)
+    img = render_image(post["title"].strip(), name)
 
     os.makedirs(OUT_DIR, exist_ok=True)
     with open(f"{OUT_DIR}/post.png", "wb") as f:
         f.write(img)
     with open(f"{OUT_DIR}/caption.txt", "w", encoding="utf-8") as f:
         f.write(caption)
-    with open(f"{OUT_DIR}/source.txt", "w", encoding="utf-8") as f:
-        f.write(f"{src['ref']}\n\n{src['text']}\n")
+    with open(f"{OUT_DIR}/source.txt", "w", encoding="utf-8") as f:  # শুধু প্রিভিউ আর্টিফ্যাক্টে; পোস্টে যায় না
+        for d in [post["primary"]] + post["used"]:
+            f.write(f"{d['ref']}\n{d['text']}\n\n")
 
     print("\n" + "=" * 50 + "\n" + caption + "\n" + "=" * 50)
     if dry:
         print("🧪 DRY RUN: ফেসবুকে কিছু পোস্ট হয়নি। out/ ফোল্ডারে ইমেজ ও ক্যাপশন আছে।")
         return
-    print("✅", publish(img, caption, src["ref"]))
-
+    print("✅", publish(img, caption, post["primary"]["ref"]))
 
 # ----------------------------------------------------------------------------
 # কমেন্ট রিপ্লাই
@@ -1025,6 +1275,12 @@ def run_selftest():
             print(f"[FAIL] {name}: {e}")
             return None
 
+    def data_check():
+        q, h = load_quran(), load_hadith()
+        p = {"surah": 18, "first": 65, "last": 65}
+        return f"কুরআন {len(q)} সূরা, হাদিস {len(h)}টি, তাফসির {'আছে' if tafsir_notes(p) else 'নেই'}"
+
+    step("ডেটাসেট (কুরআন, হাদিস, তাফসির)", data_check)
     step("Groq মডেল", lambda: groq([{"role": "user", "content": 'Return JSON {"ok": true}'}], max_tokens=50))
     step("পেজের তথ্য পড়া", lambda: fb("GET", page, {"fields": "name,id"}))
     step("পোস্ট ও কমেন্ট পড়া", lambda: len(fb("GET", f"{page}/published_posts", {"fields": "id", "limit": "3"}).get("data", [])))
