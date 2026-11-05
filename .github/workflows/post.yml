@@ -44,6 +44,8 @@ jobs:
           POST_DELAY_MINUTES: ${{ vars.POST_DELAY_MINUTES }}
           GROQ_MODEL: ${{ vars.GROQ_MODEL }}
           PAGE_NAME: ${{ vars.PAGE_NAME }}
+          PAGE_HANDLE: ${{ vars.PAGE_HANDLE }}   # ঐচ্ছিক: ইমেজের ওয়াটারমার্কের নিচের ছোট লাইন (যেমন holyword)
+          IMAGE_STYLE: ${{ vars.IMAGE_STYLE }}   # ঐচ্ছিক: stack / brush (খালি = র‍্যান্ডম)
         run: python bot.py ${{ inputs.action || 'post' }} ${{ inputs.dry_run && '--dry-run' || '' }}
 
       - name: প্রিভিউ সংরক্ষণ (ইমেজ, ক্যাপশন, সোর্স)
